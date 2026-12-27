@@ -1,64 +1,35 @@
-//! Explicit control stack for proof search. A failed continuation can
-//! request another residual or a distinct witness from its saved cursor.
-use super::witness::Witnesses;
-use super::{
-    Argument, Candidate, Evidence, Id, Intro, Plan, Qty, Request, Search, Target, WitnessGoal,
-};
-use crate::lf::{BinderName, Node::*, Residual};
+//! Interpret one decoder path on a heap stack. Each frame suspends
+//! only the continuation of its chosen child. A failed child returns
+//! to the shared decoder, which owns every unvisited sibling.
+use super::{Argument, Evidence, Id, Intro, Plan, Qty, Request, Search, Target, WitnessGoal};
+use crate::lf::{BinderName, Node::*};
 
 enum Step {
     Solve(Id, bool, bool, usize),
-    Next(Alternatives),
     Apply(Plan, Id),
-    Witness(Box<Witnesses>, Consumer),
     Return(Option<Id>),
-}
-
-// Only ordinary search retains alternatives. A paid choice commits
-// before its arguments are checked.
-struct Alternatives {
-    goal: Id,
-    intro: bool,
-    elim: bool,
-    depth: usize,
-    atoms: std::vec::IntoIter<Id>,
-    evidence: std::vec::IntoIter<Evidence>,
 }
 
 struct PairGoal {
     left: Id,
     right: Id,
     original: Request,
-    rest: Alternatives,
+    elim: bool,
+    depth: usize,
 }
 
 struct ArgumentGoal {
     plan: Plan,
     goal: Id,
     local: Vec<Qty>,
-    retry: bool,
-}
-
-enum Consumer {
-    Apply(Plan, Id),
-    Counter {
-        goal: Id,
-        grade: Qty,
-        domain: Id,
-        body: Id,
-        depth: usize,
-    },
 }
 
 enum Frame {
     RestoreWatch,
     Close(BinderName),
     Right(Box<PairGoal>),
-    Join(Box<PairGoal>, Id, Residual),
-    Next(Alternatives),
+    Join(Box<PairGoal>, Id),
     Argument(ArgumentGoal, Request, Vec<Qty>),
-    Retry(ArgumentGoal, Request),
-    Witness(Box<Witnesses>, Consumer),
     Inject(Id, bool),
     Unpack(Id, usize, Id),
     Cases(Id, usize, Id),
@@ -73,20 +44,9 @@ impl Search<'_> {
         elim: bool,
         depth: usize,
     ) -> Result<Option<Id>, String> {
-        self.drive(Step::Solve(ty, intro, elim, depth))
-    }
-
-    // The indexed eliminator is tried once. Its short premises run
-    // with elimination disabled, so this entry cannot nest further.
-    pub(super) fn apply(&mut self, plan: Plan, goal: Id) -> Result<Option<Id>, String> {
-        self.drive(Step::Apply(plan, goal))
-    }
-
-    fn drive(&mut self, mut step: Step) -> Result<Option<Id>, String> {
+        let mut step = Step::Solve(ty, intro, elim, depth);
         let mut stack = Vec::new();
         loop {
-            // The deepest proof transition can save a rule alternative,
-            // a witness and its consumer. Also cap non-backward descent.
             if self.limits.deeper && stack.len() > 3 * crate::lf::MAX_CHECK_DEPTH {
                 self.blocked = true;
                 step = Step::Return(None);
@@ -95,7 +55,6 @@ impl Search<'_> {
                 Step::Solve(ty, intro, elim, depth) => {
                     self.goal(&mut stack, ty, intro, elim, depth)?
                 }
-                Step::Next(rest) => self.next(&mut stack, rest)?,
                 Step::Apply(plan, goal) => {
                     // Indexed elimination runs short premises at a fixed
                     // depth, including pair components inside a premise.
@@ -104,13 +63,6 @@ impl Search<'_> {
                         stack.push(Frame::RestoreWatch);
                     }
                     self.premise(&mut stack, plan, goal)?
-                }
-                Step::Witness(mut choices, accept) => {
-                    if let Some((term, rest)) = self.next_witness(&mut choices)? {
-                        self.accept(&mut stack, choices, accept, term, &rest)?
-                    } else {
-                        Step::Return(None)
-                    }
                 }
                 Step::Return(result) => {
                     let Some(frame) = stack.pop() else {
@@ -136,35 +88,43 @@ impl Search<'_> {
             self.k.whnf(ty)?
         };
         let mut atoms = Self::values(self.k, &self.grades, self.source.objects);
-        if self.trace.is_none() && (!intro || !matches!(self.k.node(goal), Pi(..))) {
-            self.projections(&mut atoms)?;
-        }
-        if !intro {
-            if let Some(t) = self.short(goal, &atoms)? {
-                return Ok(Step::Return(Some(t)));
-            }
-            if self.address.as_ref().is_some_and(|(d, _)| d.pending != 0) {
-                return Ok(Step::Return(None));
-            }
-        }
         let introduction = self.introduction(goal);
-        if let Some(Intro::Lambda(local, body)) = introduction {
-            self.enter(&local);
-            stack.push(Frame::Close(local.name));
-            return Ok(Step::Solve(body, intro, elim, depth));
-        }
-        if intro && depth == 0 {
-            self.boundary(Target::Proof(goal));
-        }
-        let mut evidence = if intro && self.trace.is_none() {
-            self.evidence(goal, &atoms, depth)?
-        } else {
-            Vec::new()
-        };
-        if self.address.is_some() && intro {
-            let mut choices = self.plans(Target::Proof(goal), &atoms, depth)?;
-            if elim {
+        // A product admits a neutral or an introduction. Introducing a
+        // lambda strictly descends its telescope. No eta expansion follows
+        // a chosen neutral, and no choice above it is consumed twice.
+        let short = !intro || matches!(introduction, Some(Intro::Lambda(..)));
+        if self.address.is_some() {
+            self.projections(&mut atoms)?;
+            if !short && depth == 0 {
+                self.boundary(Target::Proof(goal));
+            }
+            let mut evidence = if short {
+                Vec::new()
+            } else {
+                self.evidence(goal, &atoms, depth)?
+            };
+            let mut choices =
+                self.plans(Target::Proof(goal), &atoms, if short { 0 } else { depth })?;
+            if !short && elim {
                 self.eliminate(goal, &mut choices)?;
+            }
+            if self.ordinary()
+                && intro
+                && matches!(introduction, Some(Intro::Lambda(..)))
+                && stack.iter().all(|frame| matches!(frame, Frame::Close(_)))
+            {
+                // A declaration's telescope is normally introduced in
+                // full. A neutral at any prefix has its own address too.
+                self.address.as_mut().unwrap().0.prefer(choices.len());
+            }
+            if self.ordinary() && introduction.is_none() && choices.len() > 1 {
+                if let (Some(support), Some(Frame::Argument(arg, ..))) =
+                    (&self.limits.support, stack.last())
+                {
+                    let i =
+                        support.preferred(self.k, &mut self.limits.credit, &arg.plan, &choices)?;
+                    self.address.as_mut().unwrap().0.prefer(i);
+                }
             }
             let Some(i) = self.select(&choices, &evidence, introduction.as_ref()) else {
                 return Ok(Step::Return(None));
@@ -179,59 +139,26 @@ impl Search<'_> {
                 return self.construct(stack, evidence.swap_remove(i - choices.len()), goal, depth);
             }
         }
-        let rest = Alternatives {
-            goal,
-            intro,
-            elim,
-            depth,
-            atoms: atoms.into_iter(),
-            evidence: evidence.into_iter(),
-        };
+        if let Some(Intro::Lambda(local, body)) = introduction {
+            self.enter(&local);
+            stack.push(Frame::Close(local.name));
+            return Ok(Step::Solve(body, intro, elim, depth));
+        }
         if let Some(Intro::Pair(left, right)) = introduction {
             stack.push(Frame::Right(Box::new(PairGoal {
                 left,
                 right,
                 original: self.request.clone(),
-                rest,
+                elim,
+                depth,
             })));
             return Ok(Step::Solve(left, true, elim, depth));
         }
-        self.after_intro(rest)
-    }
-
-    fn after_intro(&mut self, rest: Alternatives) -> Result<Step, String> {
-        if rest.intro {
-            if let Some(term) = self.short(rest.goal, rest.atoms.as_slice())? {
-                return Ok(Step::Return(Some(term)));
-            }
-        }
-        Ok(if self.trace.is_some() {
-            Step::Return(None)
+        Ok(Step::Return(if self.trace.is_some() {
+            self.short(goal, &atoms)?
         } else {
-            Step::Next(rest)
-        })
-    }
-
-    fn next(&mut self, stack: &mut Vec<Frame>, mut rest: Alternatives) -> Result<Step, String> {
-        let goal = rest.goal;
-        let depth = rest.depth;
-        if let Some(rule) = rest.evidence.next() {
-            stack.push(Frame::Next(rest));
-            return self.construct(stack, rule, goal, depth);
-        }
-        if rest.elim {
-            rest.elim = false;
-            if let Some(term) = self.eliminate(goal, &mut Vec::new())? {
-                return Ok(Step::Return(Some(term)));
-            }
-        }
-        for head in rest.atoms.by_ref() {
-            if let Some(Candidate::Rule(plan)) = self.plan(Target::Proof(goal), head, depth)? {
-                stack.push(Frame::Next(rest));
-                return Ok(Step::Apply(plan, goal));
-            }
-        }
-        Ok(Step::Return(None))
+            None
+        }))
     }
 
     fn construct(
@@ -249,16 +176,17 @@ impl Search<'_> {
             }
             Evidence::Counter(grade, domain, body) => {
                 let w = WitnessGoal::new(grade, domain, &self.grades, depth - 1);
-                Step::Witness(
-                    Box::new(self.witnesses(w)),
-                    Consumer::Counter {
-                        goal,
-                        grade,
-                        domain,
-                        body,
-                        depth,
-                    },
-                )
+                let Some((term, rest)) = self.witness(w)? else {
+                    return Ok(Step::Return(None));
+                };
+                let v = self.elaborate(term, domain)?;
+                let instance = self.k.subst(body, v)?;
+                let target = self.k.push(Not(instance));
+                stack.push(Frame::Counter(goal, term, self.grades.clone()));
+                if grade == Qty::One {
+                    rest.restrict(&mut self.grades);
+                }
+                Step::Solve(target, true, false, depth - 1)
             }
             Evidence::Unpack(level, ty) => {
                 let x = self.k.push(Var(self.grades.len() - 1 - level));
@@ -278,44 +206,6 @@ impl Search<'_> {
         })
     }
 
-    fn accept(
-        &mut self,
-        stack: &mut Vec<Frame>,
-        choices: Box<Witnesses>,
-        accept: Consumer,
-        term: Id,
-        rest: &Residual,
-    ) -> Result<Step, String> {
-        match &accept {
-            Consumer::Apply(plan, goal) => {
-                let mut next = plan.clone();
-                self.supply(&mut next, term, rest)?;
-                let step = Step::Apply(next, *goal);
-                stack.push(Frame::Witness(choices, accept));
-                Ok(step)
-            }
-            Consumer::Counter {
-                goal,
-                grade,
-                domain,
-                body,
-                depth,
-            } => {
-                let v = self.elaborate(term, *domain)?;
-                let instance = self.k.subst(*body, v)?;
-                let target = self.k.push(Not(instance));
-                let frame = Frame::Counter(*goal, term, self.grades.clone());
-                if *grade == Qty::One {
-                    rest.restrict(&mut self.grades);
-                }
-                let step = Step::Solve(target, true, false, *depth - 1);
-                stack.push(Frame::Witness(choices, accept));
-                stack.push(frame);
-                Ok(step)
-            }
-        }
-    }
-
     fn premise(
         &mut self,
         stack: &mut Vec<Frame>,
@@ -323,12 +213,55 @@ impl Search<'_> {
         goal: Id,
     ) -> Result<Step, String> {
         self.k.tick()?;
+        if let Some(ty) = plan.resolve {
+            let (decoder, pool) = self.address.as_mut().unwrap();
+            let Some(raw) = crate::relational::application(
+                self.k,
+                self.source,
+                goal,
+                plan.head,
+                ty,
+                &self.domains,
+                (decoder, pool),
+            )?
+            else {
+                return Ok(Step::Return(None));
+            };
+            return self.finish(goal, raw);
+        }
         if !self.fixed(&mut plan, true)? {
             return Ok(Step::Return(None));
         }
         let Some(need) = plan.current() else {
             return self.finish(goal, plan.head);
         };
+        // A closed linear spine must cover every remaining resource. This
+        // necessary condition prunes the selected prefix without changing
+        // the order or weights of any alternative at its parent.
+        if self.address.is_some()
+            && self.ordinary()
+            && plan.depth.is_some()
+            && self.request.limit == 0
+            && self.request.exact.is_none()
+            && stack.iter().all(|frame| matches!(frame, Frame::Close(_)))
+            && plan.available.contains(&Qty::One)
+        {
+            if !self
+                .limits
+                .support
+                .as_ref()
+                .is_some_and(|b| b.applies(&plan))
+            {
+                self.limits.support = Some(super::ports::Support::new(self, &plan)?);
+            }
+            if self.limits.support.as_ref().unwrap().impossible(
+                self.k,
+                &mut self.limits.credit,
+                &plan,
+            )? {
+                return Ok(Step::Return(None));
+            }
+        }
         if matches!(need.argument, Argument::Choose(_) | Argument::Fixed(_)) {
             let w = WitnessGoal::new(
                 need.grade,
@@ -336,12 +269,13 @@ impl Search<'_> {
                 &plan.available,
                 plan.depth.unwrap_or(0),
             );
-            return Ok(Step::Witness(
-                Box::new(self.witnesses(w)),
-                Consumer::Apply(plan, goal),
-            ));
+            let Some((term, rest)) = self.witness(w)? else {
+                return Ok(Step::Return(None));
+            };
+            self.supply(&mut plan, term, &rest)?;
+            return Ok(Step::Apply(plan, goal));
         }
-        let (request, later) = plan.request(need.grade, &self.request);
+        let request = plan.request(need.grade, &self.request);
         let mut local = plan.available.clone();
         if need.grade != Qty::One {
             for grade in &mut local {
@@ -350,68 +284,20 @@ impl Search<'_> {
                 }
             }
         }
-        let retry = self.address.is_none() && later && local.contains(&Qty::One);
-        Ok(self.argument(
-            stack,
-            ArgumentGoal {
-                plan,
-                goal,
-                local,
-                retry,
-            },
-            request,
-        ))
-    }
-
-    fn argument(&mut self, stack: &mut Vec<Frame>, arg: ArgumentGoal, request: Request) -> Step {
         let outer = std::mem::replace(&mut self.request, request);
-        let saved = std::mem::replace(&mut self.grades, arg.local.clone());
-        let ty = arg.plan.current().unwrap().domain;
-        let depth = arg.plan.depth;
-        stack.push(Frame::Argument(arg, outer, saved));
-        Step::Solve(ty, depth.is_some(), false, depth.unwrap_or(0))
-    }
-
-    // Only an ordinary outer rule, after a failed linear continuation.
-    // The stack must contain just introductions and the same rule's
-    // retries. A witness, a nested goal or a pair retains its own cursor.
-    fn impossible(&mut self, stack: &mut Vec<Frame>, arg: &ArgumentGoal) -> Result<bool, String> {
-        if self.address.is_some()
-            || self.trace.is_some()
-            || arg.plan.depth.is_none()
-            || self.request.limit != 0
-            || self.request.exact.is_some()
-            || !self.request.skip.is_empty()
-        {
-            return Ok(false);
-        }
-        if let Some(bound) = &self.limits.support {
-            if bound.applies(&arg.plan) {
-                return bound.impossible(self.k, &mut self.limits.credit, &arg.plan);
-            }
-        }
-        let mut frames = stack
-            .iter()
-            .enumerate()
-            .skip_while(|(_, f)| matches!(f, Frame::Close(_)));
-        let Some((outer, Frame::Next(_))) = frames.next() else {
-            return Ok(false);
-        };
-        let mut first = None;
-        for (_, frame) in frames {
-            let Frame::Retry(previous, _) = frame else {
-                return Ok(false);
-            };
-            first.get_or_insert(previous);
-        }
-        let first = &first.unwrap_or(arg).plan;
-        let bound = super::ports::Support::new(self, first)?;
-        let impossible = bound.impossible(self.k, &mut self.limits.credit, first)?;
-        self.limits.support = Some(bound);
-        if impossible {
-            stack.truncate(outer + 1);
-        }
-        Ok(impossible)
+        let saved = std::mem::replace(&mut self.grades, local.clone());
+        let depth = plan.depth;
+        stack.push(Frame::Argument(
+            ArgumentGoal { plan, goal, local },
+            outer,
+            saved,
+        ));
+        Ok(Step::Solve(
+            need.domain,
+            depth.is_some(),
+            false,
+            depth.unwrap_or(0),
+        ))
     }
 
     fn finish(&mut self, goal: Id, term: Id) -> Result<Step, String> {
@@ -439,65 +325,22 @@ impl Search<'_> {
             Frame::Right(pair) => {
                 if let Some(left) = result {
                     if let Some((_, rest)) = self.probe(left, Some(pair.left), None, true)? {
-                        self.request.exact = Some(rest.clone());
-                        let right = Step::Solve(pair.right, true, pair.rest.elim, pair.rest.depth);
-                        stack.push(Frame::Join(pair, left, rest));
+                        self.request.exact = Some(rest);
+                        let right = Step::Solve(pair.right, true, pair.elim, pair.depth);
+                        stack.push(Frame::Join(pair, left));
                         return Ok(right);
                     }
                 }
                 self.request = pair.original;
-                if self.address.is_some() {
-                    failed
-                } else {
-                    self.after_intro(pair.rest)?
-                }
+                failed
             }
-            Frame::Join(pair, left, rest) => {
-                self.request.exact = pair.original.exact.clone();
-                if let Some(right) = result {
-                    self.request = pair.original;
-                    Step::Return(Some(self.k.push(Pair(left, right))))
-                } else if self.address.is_none()
-                    && pair.original.limit != 0
-                    && pair.original.exact.is_none()
-                {
-                    self.request.skip.push(rest);
-                    let next = Step::Solve(pair.left, true, pair.rest.elim, pair.rest.depth);
-                    stack.push(Frame::Right(pair));
-                    next
-                } else {
-                    self.request = pair.original;
-                    if self.address.is_some() {
-                        failed
-                    } else {
-                        self.after_intro(pair.rest)?
-                    }
-                }
-            }
-            Frame::Next(rest) => {
-                if result.is_some() {
-                    Step::Return(result)
-                } else {
-                    Step::Next(rest)
-                }
-            }
-            Frame::Witness(choices, consumer) => {
-                if result.is_some() {
-                    Step::Return(result)
-                } else {
-                    Step::Witness(choices, consumer)
-                }
-            }
-            Frame::Retry(arg, request) => {
-                if result.is_some() {
-                    Step::Return(result)
-                } else {
-                    self.argument(stack, arg, request)
-                }
+            Frame::Join(pair, left) => {
+                self.request = pair.original;
+                Step::Return(result.map(|right| self.k.push(Pair(left, right))))
             }
             Frame::Argument(mut arg, outer, saved) => {
                 self.grades = saved;
-                let mut request = std::mem::replace(&mut self.request, outer);
+                self.request = outer;
                 let Some(term) = result else {
                     return Ok(failed);
                 };
@@ -505,32 +348,8 @@ impl Search<'_> {
                 let Some((_, rest)) = self.probe(term, Some(ty), Some(&arg.local), true)? else {
                     return Ok(failed);
                 };
-                if arg.retry {
-                    // A first competing residual establishes actual
-                    // contention. With no second choice, spend nothing.
-                    if request.skip.len() == 1 && self.impossible(stack, &arg)? {
-                        return Ok(failed);
-                    }
-                    let mut next = arg.plan.clone();
-                    self.supply(&mut next, term, &rest)?;
-                    if !request.skip.is_empty() {
-                        if let Some(bound) = &self.limits.support {
-                            if bound.applies(&next)
-                                && bound.impossible(self.k, &mut self.limits.credit, &next)?
-                            {
-                                request.skip.push(rest);
-                                return Ok(self.argument(stack, arg, request));
-                            }
-                        }
-                    }
-                    request.skip.push(rest);
-                    let step = Step::Apply(next, arg.goal);
-                    stack.push(Frame::Retry(arg, request));
-                    step
-                } else {
-                    self.supply(&mut arg.plan, term, &rest)?;
-                    Step::Apply(arg.plan, arg.goal)
-                }
+                self.supply(&mut arg.plan, term, &rest)?;
+                Step::Apply(arg.plan, arg.goal)
             }
             Frame::Inject(goal, left) => {
                 let Some(arg) = result else { return Ok(failed) };

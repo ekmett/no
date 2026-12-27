@@ -81,14 +81,22 @@ with tempfile.TemporaryDirectory() as temp:
     p,_=prove(choice,"choose = x y => x")
     q,_=prove(choice,"choose = x y => y")
     assert p==q
-    # Search probabilities affect the selected assignment. Two different
-    # outcomes must compile to one public statement with distinct traces.
     exchange=(examples/"exchange.no").read_text()
+    src.write_text(exchange)
+    # A weighted draw may select any eta expansion. All replay as LF.
+    weighted=["--weight","y=3","--proof"]
+    cert.write_bytes(run(c,"--luby","32","--seed","5",*weighted,src))
+    run(c,"--verify-proof",cert,src)
+    for bits in ("0","10"):
+        cert.write_bytes(run(c,"--bits",bits,*weighted,src))
+        run(c,"--verify-proof",cert,src)
+        run(c,"--term-witness",cert,src,reject=True)
+    # The postfix reader needs all three lambdas. Both orders share
+    # one statement and produce distinct instruction streams.
     trials=[]
-    for seed,suffix in [("0","f y x"),("5","f x y")]:
+    for bits in ("110","1111"):
         src.write_text(exchange)
-        winner=run(c,"--luby","32","--weight","y=3","--seed",seed,"--proof",src).decode()
-        assert winner.strip().endswith(suffix)
+        winner=run(c,"--bits",bits,*weighted,src).decode()
         trials.append(prove(exchange,winner))
     assert trials[0][0]==trials[1][0] and trials[0][1]!=trials[1][1]
     offer=(examples/"additive.no").read_text()

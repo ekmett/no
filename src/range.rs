@@ -72,7 +72,7 @@ impl Range {
             if self.b <= high {
                 self.low = boundary(l);
                 self.high = high;
-                self.renormalize();
+                self.renormalize(|_, _, _| {});
                 return Some(l);
             }
             let mid = (self.a + self.b) / 2;
@@ -84,7 +84,37 @@ impl Range {
         }
     }
 
-    fn renormalize(&mut self) {
+    // The ordinary walk may choose an unforced child only inside the
+    // supplied live cylinder [a,b). Keep its entire intersection open
+    // for later choices. Extending the bit string with zeroes here can
+    // prematurely exclude a viable grandchild at a non-dyadic split.
+    pub fn prefer(&mut self, n: usize, preferred: usize, bits: &mut Vec<u8>) -> usize {
+        debug_assert!(preferred < n && n <= 1 << 30);
+        let width = self.high - self.low;
+        let boundary = |i: usize| self.low + width * i as u64 / n as u64;
+        let choice = if boundary(preferred) < self.b && self.a < boundary(preferred + 1) {
+            preferred
+        } else {
+            // Largest i such that floor(width * i / n) <= a - low.
+            (((self.a - self.low + 1) * n as u64 - 1) / width) as usize
+        };
+        (self.low, self.high) = (boundary(choice), boundary(choice + 1));
+        self.a = self.a.max(self.low);
+        self.b = self.b.min(self.high);
+        self.renormalize(|start, deferred, bit| {
+            // Some high bits can already be present in the supplied
+            // cylinder. Only append the part beyond its right edge.
+            if bits.len() == start {
+                bits.push(bit);
+            }
+            if bits.len() < start + 1 + deferred {
+                bits.resize(start + 1 + deferred, bit ^ 1);
+            }
+        });
+        choice
+    }
+
+    fn renormalize(&mut self, mut emit: impl FnMut(usize, usize, u8)) {
         loop {
             let shift = if self.high <= HALF {
                 0
@@ -98,6 +128,11 @@ impl Range {
             if shift == QUARTER {
                 self.deferred += 1;
             } else {
+                emit(
+                    self.emitted,
+                    self.deferred,
+                    if shift == 0 { b'0' } else { b'1' },
+                );
                 self.emitted += 1 + self.deferred;
                 self.deferred = 0;
             }

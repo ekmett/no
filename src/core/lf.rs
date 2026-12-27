@@ -784,6 +784,17 @@ impl Kernel {
         result
     }
 
+    // Addressed discovery starts at a declaration boundary. Only owned
+    // output (no arena addresses) can survive the proposal, even on success.
+    pub(crate) fn branch_proposal<T>(&mut self, run: impl FnOnce(&mut Self) -> T) -> T {
+        let mark = self.mark();
+        let stop = self.interrupt.clone();
+        let result = run(self);
+        self.interrupt = stop;
+        self.discard_failed(mark);
+        result
+    }
+
     // Discovery can normalize a domain to classify a search clause.
     // Only the classification escapes, never terms allocated in the probe.
     pub(crate) fn project<T>(&mut self, spent: &mut usize, f: impl FnOnce(&mut Self) -> T) -> T {
@@ -1042,6 +1053,13 @@ impl Kernel {
     }
     pub fn remaining_steps(&self) -> usize {
         self.fuel
+    }
+    // Solver work performed outside the kernel draws on the same budget.
+    pub fn charge(&mut self, spent: usize) {
+        self.fuel = self.fuel.saturating_sub(spent);
+    }
+    pub(crate) fn contains_node(&self, id: Id) -> bool {
+        id < self.nodes.len()
     }
     pub fn check_budget(&self) -> Result<(), String> {
         if self.interrupt.as_ref().is_some_and(Interrupt::cancelled) {
@@ -2011,6 +2029,28 @@ impl Kernel {
         *left = self.fuel;
         self.rewind(mark);
         answer
+    }
+
+    /// Run a continuation at a checked declaration boundary. All outcomes
+    /// debit the caller's budget. Only a paid success commits its signature
+    /// and transfers the remaining allowance to subsequent checking.
+    pub(crate) fn trying<T>(
+        &mut self,
+        left: &mut usize,
+        run: impl FnOnce(&mut Self) -> Result<Option<T>, String>,
+    ) -> Result<Option<T>, String> {
+        let mark = self.mark();
+        self.fuel = *left;
+        let answer = run(self);
+        *left = self.fuel;
+        if *left == 0 || !matches!(answer, Ok(Some(_))) {
+            self.rewind(mark);
+        }
+        if *left == 0 {
+            Ok(None)
+        } else {
+            answer
+        }
     }
 
     // A prefix probe allocates temporary terms and names. Preserve the
@@ -3723,6 +3763,38 @@ fn speculative_checks_preserve_phase_and_report_interrupts() {
     k.set_interrupt(&interrupt);
     interrupt.cancel();
     assert!(k.probe(drop, Some(ty), &[], &[]).is_err());
+}
+
+#[test]
+fn branch_commits_only_a_paid_success() -> Result<(), String> {
+    let mut k = Kernel::new(1_000);
+    let mut left = 5;
+    for reply in [Ok(None), Err("rejected".into()), Ok(Some(()))] {
+        let answer = k.trying(&mut left, |k| {
+            k.branch_proposal(|worker| {
+                worker.declare("guess", NAT, None)?;
+                worker.tick()
+            })?;
+            assert!(!k.declared("guess"));
+            k.declare("answer", NAT, None)?;
+            reply.clone()
+        });
+        assert_eq!(answer, reply);
+        assert_eq!(k.declared("answer"), reply == Ok(Some(())));
+    }
+    assert_eq!(left, 2);
+    assert_eq!(k.remaining_steps(), left);
+    let result = k.trying(&mut left, |k| {
+        k.tick()?;
+        k.tick()?;
+        k.declare("late", NAT, None)?;
+        Ok(Some(()))
+    });
+    assert_eq!(result, Ok(None));
+    assert!(!k.declared("late"));
+    assert_eq!(left, 0);
+    assert_eq!(k.remaining_steps(), 2);
+    Ok(())
 }
 
 #[test]

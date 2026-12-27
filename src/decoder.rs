@@ -6,6 +6,7 @@ use crate::number::{one, zero, Pool, Word};
 use crate::solver;
 use std::collections::HashMap;
 mod answers;
+mod queries;
 #[cfg(all(test, feature = "bench"))]
 mod range_law;
 #[cfg(test)]
@@ -24,7 +25,22 @@ pub struct Walk {
     pub log: bool,
     pub cold: bool,
 }
+impl Walk {
+    pub fn ordinary() -> Self {
+        Self {
+            mode: Mode::Ordinary,
+            finite: true,
+            weights: HashMap::new(),
+            seed: 0,
+            adaptive: false,
+            mutate: false,
+            log: false,
+            cold: false,
+        }
+    }
+}
 pub enum Mode {
+    Ordinary,
     Draw,
     Answers,
     Luby(usize),
@@ -134,6 +150,10 @@ pub struct Decoder {
     den: Word,
 
     pub pending: usize,
+    ordinary: bool,
+    preferred: Option<usize>,
+    pub(crate) combined: bool,
+    pub(crate) incomplete: bool,
     // Global steps outside this probe's current watchdog slice stay
     // available to subsequent draws. A direct address has no watchdog.
     quantum: usize,
@@ -168,6 +188,10 @@ impl Decoder {
             den: one(),
 
             pending: 0,
+            ordinary: matches!(walk.mode, Mode::Ordinary),
+            preferred: None,
+            incomplete: false,
+            combined: false,
             quantum: usize::MAX,
             reserve: 0,
             origin: None,
@@ -194,6 +218,9 @@ impl Decoder {
     }
 
     pub(crate) fn checkpoint(&mut self, left: &mut usize) -> usize {
+        if self.combined {
+            return 0;
+        }
         let cost = if let Some(start) = self.origin {
             self.advance();
             start - *left
@@ -203,6 +230,21 @@ impl Decoder {
         };
         self.resume(left, cost);
         cost
+    }
+
+    // A hint for the next choice can only influence the unprovided
+    // suffix of an ordinary walk. Addresses and draws ignore hints.
+    pub(crate) fn prefer(&mut self, index: usize) {
+        self.preferred = Some(index);
+    }
+
+    pub(crate) fn ordinary(&self) -> bool {
+        self.ordinary
+    }
+
+    // This path stopped at a local bound. Other siblings are still live.
+    pub(crate) fn unresolved(&mut self) {
+        self.incomplete = true;
     }
 
     pub fn select(
@@ -225,6 +267,7 @@ impl Decoder {
         p: &mut Pool,
         label: Option<impl Fn(usize, &mut Pool) -> String>,
     ) -> Option<usize> {
+        let preferred = self.preferred.take().unwrap_or(0);
         if n == 1 {
             #[cfg(all(test, feature = "bench"))]
             if let Some(requests) = &mut self.requests {
@@ -236,6 +279,23 @@ impl Decoder {
             if n > 1 << 30 {
                 self.too_wide = true;
                 return None;
+            }
+            if self.ordinary {
+                // Read the supplied live cylinder normally. Once it runs
+                // out, choose inside the remaining range. Delay emitting
+                // bits until they are common to the entire chosen range.
+                if self.used < self.bits.len() {
+                    if let Some(i) = range.select(n, &[], || {
+                        let bit = *self.bits.get(self.used)?;
+                        self.used += 1;
+                        Some(bit == b'1')
+                    }) {
+                        return Some(i);
+                    }
+                }
+                let i = range.prefer(n, preferred, &mut self.bits);
+                self.used = self.bits.len();
+                return Some(i);
             }
             let mut w = Vec::new();
             if let Some(label) = label.filter(|_| !self.weights.is_empty()) {
@@ -529,9 +589,14 @@ fn scheduled(
             let mut keep = Vec::new();
             let mut keep_probability = 1.0;
             let mut trace = Tape::new();
-            let mut frontier = Frontier::new();
+            let ordered = matches!(mode.mode, Mode::Ordinary);
+            let mut frontier = if ordered {
+                Frontier::ordered()
+            } else {
+                Frontier::new()
+            };
             let mut active = frontier.clone();
-            let mut quantum = FIRST;
+            let mut quantum = if ordered { usize::MAX } else { FIRST };
             let mut retry = None;
             let mut out = String::new();
             let mut shot = 0;
@@ -576,7 +641,11 @@ fn scheduled(
                     Tape::new()
                 };
                 let changed = input.restart(&mut rng);
-                let prefix = active.draw(&keep, &mut input, &mut rng);
+                let prefix = if ordered {
+                    active.first()
+                } else {
+                    active.draw(&keep, &mut input, &mut rng)
+                };
                 let mut d = Decoder::new("", mode)?;
                 d.bits = prefix;
                 d.random = Some((input, rng));
@@ -698,4 +767,47 @@ fn scheduled(
             }
         }
     }
+}
+
+#[test]
+fn preferred_choices_preserve_all_address_intervals() -> Result<(), String> {
+    // A middle third has no common leading bit. Selecting a grandchild
+    // inside it tests deferred bits as well as the supplied live prefix.
+    let choices = [(3, 1), (5, 4), (2, 1), (3, 1)];
+    let mut visited = std::collections::HashSet::new();
+    let mut pool = Pool::new();
+    let walk = Walk::ordinary();
+    let (_, completion) = explore(&walk, &mut pool, 200, true, None, |d, p, _| {
+        let mut path = Vec::new();
+        for (arity, preferred) in choices {
+            d.prefer(preferred);
+            path.push(d.uniform(arity, p).unwrap());
+        }
+        if visited.is_empty() {
+            assert_eq!(path, choices.map(|(_, i)| i));
+        }
+        assert!(visited.insert(path.clone()));
+        let range = d.range.as_ref().unwrap();
+        let lo = range.bound(&d.bits, false).unwrap();
+        let hi = range.bound(&d.bits, true);
+        let mut prefix = String::from_utf8(lo.clone()).unwrap();
+        prefix.extend(std::iter::repeat_n('0', range.mass().1 - prefix.len()));
+        let mut address = Walk::ordinary();
+        address.mode = Mode::Address(prefix.clone());
+        let mut replay = Decoder::new(&prefix, &address)?;
+        for ((n, _), i) in choices.into_iter().zip(path) {
+            replay.prefer((i + 1) % n);
+            assert_eq!(replay.uniform(n, p), Some(i));
+        }
+        let check = replay.range.as_ref().unwrap();
+        assert_eq!(check.bound(&replay.bits, false), Some(lo));
+        assert_eq!(check.bound(&replay.bits, true), hi);
+        Ok("no_answer\n".into())
+    })?;
+    assert_eq!(completion, Completion::Empty);
+    assert_eq!(
+        visited.len(),
+        choices.into_iter().map(|(n, _)| n).product::<usize>()
+    );
+    Ok(())
 }

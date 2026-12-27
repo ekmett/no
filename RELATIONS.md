@@ -1093,8 +1093,8 @@ This yields `pair 1 4` and `pair 2 3`. Search clauses have no authority to
 introduce LF assumptions. Use `--certify` with a trusted signature to check
 [evidence produced by rules](LF.md#producing-certificates).
 
-- `%query` requests one ground answer. `%query all` enumerates derivations
-  depth first. Distinct derivations can produce identical answers.
+- `%query` requests one ground answer. `%query all` enumerates derivations.
+  Distinct derivations can produce identical answers.
   [Propagation can change the first answer](JIT.md#what-can-change).
 - Lists support nested patterns and `[Head | Tail]`. Double-quoted strings
   are lists of Unicode scalar values. The [prelude](src/prelude.rs) defines
@@ -3337,12 +3337,20 @@ keeps its original address.
 
 ## Arithmetic decoding of search paths
 
-The [synthesis path interpreter](LF.md#addressing-synthesis-choices) shares this scheduler.
-Default search tries alternatives in depth-first order. The optional
-[decoder](src/decoder.rs) assigns a half-open subinterval to each surviving
-choice. The root occupies `[0,1)`. A node with `n` children cuts its interval
-into `n` equal parts in branch order. Forced steps leave the interval
-unchanged. The integer endpoints use No's growable arithmetic.
+In a file with [synthesis requests](LF.md#addressing-synthesis-choices),
+one address covers the bindings and the subsequent query derivations.
+A failed query can send ordinary search back to a different binding.
+For a first-order query on its own, default search tries alternatives
+in depth-first order. Without synthesis, decoding requires exactly one
+query and uses its first-order projection. A query that requires
+[higher-order LF resolution](LF.md#shared-unknowns-in-higher-order-judgments)
+can be rejected or leave branches unresolved.
+
+The [decoder](src/decoder.rs) assigns a half-open subinterval to each
+surviving choice. The root occupies `[0,1)`. A node with `n` equally
+weighted children cuts its interval into `n` equal parts in branch
+order. Forced steps leave the interval unchanged. The integer endpoints
+use No's growable arithmetic.
 
 ```sh
 no --bits 01 examples/bits.no
@@ -3394,19 +3402,22 @@ intervals. With sufficient address precision and no other resource
 limit, the growing slices eventually cover every terminating path.
 An unresolved path can still prevent a complete answer census.
 
-For a single typed query, combine `--bits`, `--bit-depth` or `--draw` with
-`--proof` for checked text or `--proof-graph` for a
-[replayed LF graph](LF.md#replaying-compiled-lf-evidence). Replay
-depends on the goal and the term. The bit path is specific to the search
-strategy, clause order and propagation plan. Switching propagation
+For a supported single-answer typed query or a
+[complete synthesis path](LF.md#two-bindings-and-a-query) with
+single-answer typed queries, combine `--bits`, `--bit-depth` or `--draw`
+with `--proof` for checked text or `--proof-graph` for a
+[replayed LF graph](LF.md#replaying-compiled-lf-evidence). The certificate
+contains the bindings and query proofs without their interval. Replay
+depends on the source and the supplied terms. The bit path is specific
+to the search strategy, clause order and propagation plan. Switching propagation
 plans or learning a new constraint can change its meaning. Marking a
 choice path finished is local to the current run. It is weaker than
 proving a nogood that survives reorderings.
 
 ### Drawing distinct scalar answers
 
-`--draw-answers` is a finite enumeration control for one direct typed
-query with `nat` or `int` arguments. Consider this program.
+`--draw-answers` requires one direct typed query with `nat` or `int`
+arguments and no synthesis requests. Consider this program.
 
 ```
 p : nat -> type
@@ -3906,8 +3917,14 @@ assign different addresses to the same solutions.
 ```sh
 no --bit-depth 2 --weight middle=2 examples/bits.no
 no --luby 32 --seed 5 --weight y=3 examples/exchange.no
-no --bits 11 --weight y=3 --proof examples/exchange.no
+no --bits 110 --weight y=3 --proof examples/exchange.no
+no --bits 1111 --weight y=3 --proof examples/exchange.no
 ```
+
+In [exchange](LF.md#addressing-synthesis-choices), the two short
+callers keep addresses `0` and `10`. Within the remaining quarter,
+`--weight y=3` gives `f y x` three times the share of `f x y`.
+The last two commands select those fully expanded callers.
 
 Weights are local to a choice. Each surviving child starts at weight one.
 Repeat `--weight NAME=N` to set positive 32-bit weights by rule label,
@@ -3958,7 +3975,7 @@ no --luby 1 --adaptive --mutate --seed 42 --trace-draws examples/bits.no
   prefix count, fair-bit count and mutation site to stderr. The share is a
   geometric quantity. With reused bits it need not equal proposal probability.
 
-The default seed is 0. A single query or synthesis stops at a success.
+The default seed is 0. A draw normally stops at the first complete success.
 A query marked `all` continues until coverage or exhaustion. To replay
 a draw, pass the printed address to `--range --bits` with the same weights.
 Both `--proof` and `--proof-graph` export only verified evidence.

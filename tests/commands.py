@@ -59,10 +59,17 @@ with tempfile.TemporaryDirectory() as d:
     assert "unknown option" in run("--verfy-unique", reject=True)
     run("--cold", "--draw", goal, reject=True)
     assert "cannot read" not in run("--steps", "1", "--verify-unique", "absent", clues, reject=True)
-    assert run("--proof", goal, "--bits", "-") == run(
-        "--bits", "-", "--proof", goal) == "apply = f x => f x\n"
-    assert run("--proof-graph", goal, "--bits", "-") == run(
-        "--bits", "-", "--proof-graph", goal) == run("--proof-graph", goal)
+    # Flag order preserves both the function and its eta expansion.
+    forms = {}
+    for row in run("--bit-depth", "4", goal).splitlines():
+        bits, expected = row.split()[0], row.partition(") ")[2] + "\n"
+        assert run("--proof", goal, "--bits", bits) == run("--bits", bits, "--proof", goal) == expected
+        graph = run("--proof-graph", goal, "--bits", bits)
+        assert graph == run("--bits", bits, "--proof-graph", goal)
+        forms[expected] = graph
+    assert set(forms) == {"apply = f => f\n", "apply = f x => f x\n"}
+    assert len(set(forms.values())) == 2
+    assert run("--proof-graph", goal) == forms[run("--proof", goal)]
 
     # Check the depth modifier before touching paths owned by other commands.
     depth = ("--synth-depth", "6")
@@ -96,12 +103,13 @@ with tempfile.TemporaryDirectory() as d:
     assert "unresolved" in run("--proof", chain, reject=True)
     assert run("--bits", "-", chain) == run(chain, "--bits", "-", "--synth-depth", "4")
     assert "budget" in run("--steps", "1", *depth, "--proof", chain, reject=True)
-    # Ordinary search can finish with a short application. A paid walk
-    # must choose that head too, so it still needs one more level.
-    assert run(chain, "--bits", "-", "--synth-depth", "5").endswith(" unresolved\n")
-    run(chain, "--bits", "-", "--synth-depth", "5", "--proof", reject=True)
+    # The last short application is available at the boundary in both
+    # modes. Depth four falls short and five suffices without any bits.
     term = run(*depth, "--proof", chain)
-    assert run(chain, "--proof", "--synth-depth", "5") == term
+    for mode in [(), ("--bits", "-")]:
+        run(chain, *mode, "--synth-depth", "4", "--proof", reject=True)
+        assert run(chain, *mode, "--proof", "--synth-depth", "5") == term
+    assert run(chain, "--bits", "-", "--synth-depth", "5") == "- [0/1, 1/1) " + term
     assert term.startswith("found = go6 (") and term.strip() in run(chain, *depth)
     graph = run(chain, "--proof-graph", *depth)
     assert graph.startswith("NO-LF-1\n")
@@ -112,20 +120,33 @@ with tempfile.TemporaryDirectory() as d:
         proof.write_text(evidence)
         assert run("--verify-proof", proof, chain).startswith("verified 1 ")
 
-    # A previously successful search keeps its original winner even
-    # when an earlier declaration now has a sufficiently deep proof.
+    # The earlier head wins as soon as the bound admits it. The
+    # shorter proof keeps its address even after the winner changes.
     shorter = "src : type\ndst : type\nx : src\nf : src -o dst\nfinish : dst -o t6\n"
     chain.write_text(text.replace("%synth", shorter + "%synth"))
-    assert run("--proof", chain) == run(*depth, "--proof", chain) == "found = finish (f x)\n"
+    short = "found = finish (f x)\n"
+    assert run("--proof", chain) == run("--proof", "--bits", "1", chain) == short
+    run("--proof", "--bits", "0", chain, reject=True)
+    assert run("--proof", "--synth-depth", "5", chain) == run(*depth, "--proof", chain) == term
+    for bit, expected in [("0", term), ("1", short)]:
+        evidence = run("--proof", "--bits", bit, "--synth-depth", "5", chain)
+        assert evidence == run(*depth, "--proof", "--bits", bit, chain) == expected
+        proof.write_text(evidence)
+        assert run("--verify-proof", proof, chain).startswith("verified 1 ")
 
     # A source may contain several obligations. Only actual synthesis
     # requests consume this option, including those before a query.
     article = chain.with_suffix(".lno")
     mixed = text + "%synth again : t6\np : t6 -> type\nyes : p found\n%query p found\n"
     article.write_text("Notes\n\n" + "".join("> " + line for line in mixed.splitlines(True)))
-    for mode in [(), ("--bits", "-")]:
-        evidence = run(*mode, *depth, "--proof", article)
-        assert evidence.startswith(term + "again = ") and "%check yes" in evidence
+    # The second fill can reuse found or reconstruct it independently.
+    assert run(*depth, "--bits", "-", article) == "- [0/1, 1/1) need_bit 2\n"
+    assert "need_bit 2" in run(*depth, "--bits", "-", "--proof", article, reject=True)
+    for bit, again in [("0", "again = found\n"), ("1", term.replace("found", "again"))]:
+        evidence = run("--bits", bit, *depth, "--proof", article)
+        assert evidence == term + again + "%check yes : (p found)\n"
+        if bit == "0":
+            assert run(*depth, "--proof", article) == evidence
         proof.write_text(evidence)
         assert run("--verify-proof", proof, article).startswith("verified 3 ")
     article.write_text("%synth prose : type\n\n> t : type\n> x : t # %synth fake : t\n")
@@ -133,5 +154,46 @@ with tempfile.TemporaryDirectory() as d:
     article.write_text("> p : type\n> yes : p\n> %query p\n")
     for mode in [(), ("--bits", "-")]:
         assert "%synth" in run("--proof", *mode, article, *depth, reject=True)
+
+    # A late failure under x leaves 2**133 combinations of earlier
+    # answers in its subtree. Give y a turn within the same step budget.
+    wide = root / "wide.no"
+    n = 133
+    wide.write_text(
+        "%use foundation\na : type\nx : a\ny : a\np : a -> type\npx : p x\npy : p y\n"
+        "r : a -> type\nry : r y\n%synth pick : a\n" + "%query p _\n" * n + "%query r pick\n")
+    assert run("--bits", "0" * (n + 1), wide).endswith(" no_answer\n")
+    evidence = run("--steps", "10000", "--proof", wide)
+    assert evidence == run("--proof", "--bits", "1" + "0" * n, wide)
+    assert evidence == "pick = y\n" + "%check px : (p x)\n" * n + "%check ry : (r pick)\n"
+    proof.write_text(evidence)
+    assert run("--verify-proof", proof, wide) == f"verified {n + 2} LF obligations\n"
+
+    # Higher-order and direct facts can prove the same query. Each
+    # witness has one address and all three survive answer enumeration.
+    routes = root / "routes.no"
+    preamble = "a : type\nx : a\n%synth pick : a\ntoken : type\n"
+    family = preamble + "tm : type\nid : tm\np : tm -> type\n"
+    bridge = "bridge : (token -o token) -> p id\n"
+    routes.write_text(family + bridge + "%query all p id\n")
+    assert run("--bits", "-", routes) == "- [0/1, 1/1) pick = x\np id\n"
+    mixed = family + "first : p id\nsecond : p id\n" + bridge
+    routes.write_text(mixed + "%query all p id\n")
+    assert run(routes) == "p id\n" * 3
+    draws = run("--draw", routes).splitlines()
+    assert sorted(line.split()[0] for line in draws[::2]) == ["0", "10", "11"]
+    assert draws[1::2] == ["p id"] * 3
+    routes.write_text(mixed + "%query p id\n")
+    for bits, rule in [("0", "bridge"), ("10", "first"), ("11", "second")]:
+        evidence = run("--proof", "--bits", bits, routes)
+        assert evidence.startswith(f"pick = x\n%check {rule} ")
+        proof.write_text(evidence)
+        assert run("--verify-proof", proof, routes) == "verified 2 LF obligations\n"
+
+    # The arithmetic setup fixes the input before any proof is admissible.
+    routes.write_text(preamble + "p : nat -> type\nok : p 2\n"
+                      "wrong : (token -o token) -> p 3\n%query all p (1+1)\n")
+    assert run(routes) == "p 2\n"
+    assert run("--bits", "-", routes) == "- [0/1, 1/1) pick = x\np 2\n"
 
 print("CLI: one operation, one certificate and valid modifiers in either order")

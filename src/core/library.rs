@@ -25,12 +25,33 @@ impl Kernel {
     }
 }
 
-fn names(clause: &mut Clause, mut visit: impl FnMut(&mut String)) {
-    visit(&mut clause.name);
-    for term in &mut clause.nodes {
+fn names(clause: &mut Clause, mut visit: impl FnMut(Option<usize>, &mut String)) {
+    visit(None, &mut clause.name);
+    for (i, term) in clause.nodes.iter_mut().enumerate() {
         if let Term::Call(name, _) | Term::Atom(_, name) = term {
-            visit(name);
+            visit(Some(i), name);
         }
+    }
+}
+
+// Opening an imported library can shorten a call in an earlier clause.
+pub(super) struct Rename {
+    index: usize,
+    node: Option<usize>,
+    lib: Library,
+}
+
+impl Rename {
+    pub(super) fn undo(self, clauses: &mut [Clause]) {
+        let clause = &mut clauses[self.index];
+        let name = match self.node {
+            None => &mut clause.name,
+            Some(i) => match &mut clause.nodes[i] {
+                Term::Call(name, _) | Term::Atom(_, name) => name,
+                _ => unreachable!("library name was projected before rollback"),
+            },
+        };
+        name.insert_str(0, self.lib.prefix());
     }
 }
 
@@ -39,7 +60,7 @@ impl Parser {
     // declaration identities until the entry opens the same bundle.
     pub(super) fn qualify(&mut self, k: &Kernel) {
         if !self.prefix.is_empty() {
-            names(self.program.clauses.last_mut().unwrap(), |name| {
+            names(self.program.clauses.last_mut().unwrap(), |_, name| {
                 if let Some(full) = k.projected_name(name) {
                     *name = full.to_owned();
                 }
@@ -140,13 +161,14 @@ impl Parser {
             }
         }
         let aliases = k.library(lib).unwrap();
-        for clause in &mut self.program.clauses[..start] {
-            names(clause, |name| {
+        for (index, clause) in self.program.clauses[..start].iter_mut().enumerate() {
+            names(clause, |node, name| {
                 if let Some(short) = name.strip_prefix(lib.prefix()) {
                     if aliases
                         .get(short)
                         .is_some_and(|&id| k.lookup(name) == Ok(id))
                     {
+                        self.journal.renames.push(Rename { index, node, lib });
                         name.drain(..lib.prefix().len());
                     }
                 }

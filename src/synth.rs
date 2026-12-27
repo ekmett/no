@@ -1,10 +1,10 @@
 //! Bounded, type-directed synthesis over a document's object declarations.
 //! All candidates are ordinary LF syntax, checked by the same elaborator and
 //! kernel as handwritten definitions. Failure is inconclusive.
-use crate::decoder::{Completion, Decoder, Mode, Walk};
+use crate::decoder::Decoder;
 use crate::elab::{Argument, Hypotheses, Premise, Premises};
 use crate::lf::{Binder, BinderName, Id, Kernel, Node::*, Residual, SpineSet, INT, NAT, TYPE};
-use crate::lf_parse::{Candidates, Synthesis};
+use crate::lf_parse::Candidates;
 use crate::number::Pool;
 use crate::usage::Qty;
 use std::rc::Rc;
@@ -24,14 +24,11 @@ pub struct Suggestion {
 #[derive(Clone, Default)]
 struct Request {
     limit: usize,
-    skip: Vec<Residual>,
     exact: Option<Residual>,
 }
 impl Request {
     fn accepts(&self, rest: &Residual) -> bool {
-        rest.only_before(self.limit)
-            && !self.skip.contains(rest)
-            && self.exact.as_ref().is_none_or(|r| r == rest)
+        rest.only_before(self.limit) && self.exact.as_ref().is_none_or(|r| r == rest)
     }
 }
 
@@ -74,7 +71,12 @@ enum Candidate<T> {
     Inferred { head: Id, operands: T },
 }
 
-type Choice = Candidate<Vec<Id>>;
+struct Applications {
+    short: Vec<Id>,
+    resolve: Option<Id>,
+}
+
+type Choice = Candidate<Applications>;
 type CandidateHead = Candidate<Vec<Option<Id>>>;
 
 impl Choice {
@@ -91,6 +93,7 @@ impl Choice {
 #[derive(Clone)]
 struct Plan {
     head: Id,
+    resolve: Option<Id>,
     needs: Rc<[Premise]>,
     next: usize,
     available: Vec<Qty>,
@@ -101,6 +104,7 @@ impl Plan {
     fn new(head: Id, needs: Vec<Premise>, available: Vec<Qty>, depth: Option<usize>) -> Self {
         Self {
             head,
+            resolve: None,
             needs: needs.into(),
             next: 0,
             available,
@@ -114,22 +118,19 @@ impl Plan {
 
     // Earlier linear premises can leave resources for later ones. The
     // final one must satisfy the parent's own residual constraints.
-    fn request(&self, grade: Qty, parent: &Request) -> (Request, bool) {
+    fn request(&self, grade: Qty, parent: &Request) -> Request {
         if grade != Qty::One {
-            (Request::default(), false)
+            Request::default()
         } else if self.needs[self.next + 1..]
             .iter()
             .any(|p| p.grade == Qty::One)
         {
-            (
-                Request {
-                    limit: self.available.len(),
-                    ..Request::default()
-                },
-                true,
-            )
+            Request {
+                limit: self.available.len(),
+                ..Request::default()
+            }
         } else {
-            (parent.clone(), false)
+            parent.clone()
         }
     }
 }
@@ -141,7 +142,7 @@ struct Local {
     name: BinderName,
 }
 
-// Only an ordinary arrow premise may merge equal residuals. A witness
+// A witness
 // carries the actual term to its continuation, including under binders.
 #[derive(Clone)]
 struct WitnessGoal {
@@ -177,7 +178,7 @@ impl WitnessGoal {
     fn argument(&self, plan: &Plan, need: Premise) -> Self {
         let grade = if self.live { need.grade } else { Qty::Zero };
         let mut arg = Self::new(grade, need.domain, &plan.available, plan.depth.unwrap_or(0));
-        arg.request = plan.request(grade, &self.request).0;
+        arg.request = plan.request(grade, &self.request);
         arg
     }
 }
@@ -280,6 +281,7 @@ struct Boundary {
 
 #[derive(Default)]
 struct Limits {
+    resolution: bool,
     support: Option<ports::Support>,
     credit: ports::Credit,
     globals: ports::Globals,
@@ -303,148 +305,45 @@ struct Search<'a> {
     blocked: bool,
 }
 
-pub fn search(
+// A path returns only an owned spelling. The decoder and its pool belong
+// to the caller, so subsequent obligations subdivide the selected interval.
+pub(crate) fn path(
     k: &mut Kernel,
     source: Candidates<'_>,
     ty: Id,
     depth: Depth,
-) -> Result<Suggestion, String> {
-    if let Some(answer) = crate::relational::closed(k, source, ty)? {
-        return Ok(answer);
-    }
-    // Each failed pass drops temporary terms, names and pooled values.
-    // Matcher rollback keeps the spent fuel charged to this same kernel.
-    crate::elab::matching(k, |m| {
-        for height in depth.0.min(DEFAULT_DEPTH)..=depth.0 {
-            let mut more = false;
-            let answer = m.attempt(|m| {
-                let mut s = Search {
-                    address: None,
-                    request: Request::default(),
-                    k: m.kernel(),
-                    source,
-                    blocked: false,
-                    trace: None,
-                    domains: Vec::new(),
-                    givens: Vec::new(),
-                    grades: Vec::new(),
-                    names: Vec::new(),
-                    limits: Limits {
-                        watch: height < depth.0,
-                        deeper: height > DEFAULT_DEPTH,
-                        ..Limits::default()
-                    },
-                };
-                s.limits.credit = ports::Credit::new(s.k);
-                let Some(raw) = s.solve(ty, true, true, height)? else {
-                    more = s.truncated()?;
-                    return Ok(None);
-                };
-                let text = s.display(raw)?;
-                let term = s.elaborate(raw, ty)?;
-                s.k.check_closed(term, ty, true)?;
-                Ok(Some(Suggestion { term, text }))
-            })?;
-            if let Some(answer) = answer {
-                return Ok(answer);
-            }
-            if !more {
-                break;
-            }
-        }
-        Err("unresolved: no inhabitant found within the synthesis bound".to_string())
-    })
-}
-
-// A deterministic path interpreter. A choice commits to one rule before
-// any of its premises are solved. The scheduler can revisit other choices
-// by supplying a different prefix, never by restoring a spent hypothesis.
-pub fn walk(
-    k: &mut Kernel,
-    request: &Synthesis,
-    mode: &Walk,
-    budget: usize,
-    proof: bool,
-    depth: Depth,
-) -> Result<String, String> {
-    let mut pool = Pool::new();
-    let (name, ty, source) = request.goal();
-    let header = format!("{} = ", name);
-    let mut rejected = None;
-    let mut accepted = false;
-    let (result, completion) = crate::decoder::explore(
-        mode,
-        &mut pool,
-        budget,
-        !proof && matches!(mode.mode, Mode::Tree(_)),
-        proof.then_some(header.as_str()),
-        |d, p, left| {
-            k.trial(left, |k| {
-                let mut s = Search {
-                    limits: Limits {
-                        watch: depth != Depth::default(),
-                        deeper: depth.0 > DEFAULT_DEPTH,
-                        ..Limits::default()
-                    },
-                    address: Some((d, p)),
-                    request: Request::default(),
-                    k,
-                    source,
-                    domains: Vec::new(),
-                    givens: Vec::new(),
-                    grades: Vec::new(),
-                    names: Vec::new(),
-                    blocked: false,
-                    trace: None,
-                };
-                let Some(raw) = s.solve(ty, true, true, depth.0)? else {
-                    let waiting = s.address.as_ref().is_some_and(|(d, _)| d.pending != 0);
-                    return Ok(if s.blocked || (!waiting && s.truncated()?) {
-                        "unresolved\n"
-                    } else {
-                        "no_answer\n"
-                    }
-                    .to_string());
-                };
-                let term = s.elaborate(raw, ty)?;
-                s.k.check_closed(term, ty, true)?;
-                let assignment = format!("{}{}\n", header, s.display(raw)?);
-                if let Some(reason) = request.check_tail(s.k, &assignment)? {
-                    let first = rejected.get_or_insert(reason);
-                    // Report the consumed interval on an explicit address.
-                    // A scheduler instead tries the remaining intervals.
-                    if matches!(mode.mode, Mode::Address(_)) {
-                        return Ok(format!("rejected: {first}\n"));
-                    }
-                    return Ok("no_answer\n".into());
-                }
-                accepted = true;
-                Ok(assignment)
-            })
+    d: &mut Decoder,
+    p: &mut Pool,
+) -> Result<Option<String>, String> {
+    let mut s = Search {
+        limits: Limits {
+            resolution: crate::relational::eligible(k, source, ty)?,
+            watch: depth != Depth::default(),
+            deeper: depth.0 > DEFAULT_DEPTH,
+            credit: ports::Credit::new(k),
+            ..Limits::default()
         },
-    )?;
-    // Only a completed search can report a rejection in place of absence.
-    // In particular a previous rejection cannot hide a resource cutoff.
-    if !accepted && request.has_tail() {
-        match (completion, rejected) {
-            (Completion::Empty, reason) => {
-                return Err(reason.unwrap_or_else(|| {
-                    "no candidate reached the declarations after %synth".into()
-                }));
-            }
-            (Completion::Reported, Some(reason)) => {
-                if matches!(mode.mode, Mode::Address(_)) {
-                    return Err(result.trim().into());
-                }
-                return Err(format!("{}\n{reason}", result.trim()));
-            }
-            _ => (),
+        address: Some((d, p)),
+        request: Request::default(),
+        k,
+        source,
+        domains: Vec::new(),
+        givens: Vec::new(),
+        grades: Vec::new(),
+        names: Vec::new(),
+        blocked: false,
+        trace: None,
+    };
+    let Some(raw) = s.solve(ty, true, true, depth.0)? else {
+        let waiting = s.address.as_ref().is_some_and(|(d, _)| d.pending != 0);
+        if !waiting && (s.blocked || s.truncated()?) {
+            d.unresolved();
         }
-    }
-    if proof && !result.starts_with(&header) {
-        return Err(result.trim().to_string());
-    }
-    Ok(result)
+        return Ok(None);
+    };
+    let term = s.elaborate(raw, ty)?;
+    s.k.check_closed(term, ty, true)?;
+    Ok(Some(s.display(raw)?))
 }
 
 pub fn short_trace(k: &mut Kernel, source: Candidates<'_>, ty: Id) -> Result<String, String> {
@@ -490,6 +389,10 @@ pub fn display(k: &mut Kernel, t: Id) -> Result<String, String> {
 }
 
 impl Search<'_> {
+    fn ordinary(&self) -> bool {
+        self.address.as_ref().is_none_or(|(d, _)| d.ordinary())
+    }
+
     fn boundary(&mut self, target: Target<'_>) {
         if !self.limits.watch {
             return;
@@ -504,16 +407,7 @@ impl Search<'_> {
                 grades: self.grades.clone(),
                 depth: 0,
                 live: true,
-                // Ordinary planning needs the residual cutoff. Addressed
-                // applications also probe against the exact request.
-                request: if self.address.is_some() {
-                    self.request.clone()
-                } else {
-                    Request {
-                        limit: self.request.limit,
-                        ..Request::default()
-                    }
-                },
+                request: self.request.clone(),
             },
             Target::Witness(goal) => goal.clone(),
         };
@@ -556,14 +450,7 @@ impl Search<'_> {
             } else {
                 Target::Witness(&goal)
             };
-            if proof && self.address.is_none() {
-                // Ordinary short applications have already been tried.
-                for head in atoms {
-                    if let Some(Candidate::Rule(_)) = self.plan(target, head, 1)? {
-                        return Ok(true);
-                    }
-                }
-            } else if self
+            if self
                 .plans(target, &atoms, 1)?
                 .iter()
                 .any(|choice| match choice {
@@ -820,33 +707,27 @@ impl Search<'_> {
     }
 
     // Discard impossible short spines before enumerating their arguments.
-    // Addressed search unfolds aliases to avoid probing extra tuples.
-    // In ordinary search inspect only the visible telescope. A reducible
-    // result, an offer with a %apply path or a flexible head can still
-    // become a function, so leave these to the full probe.
+    // Unfold aliases while tracking a dictionary's carrier. Without this
+    // constraint a class method could appear to take every possible
+    // argument tuple at a stuck predicate in a later premise.
     fn possible(&mut self, head: Id, mut arity: usize, goal: Id) -> Result<bool, String> {
         let mut ty = match self.k.node(head) {
             Var(i) => self.domains[self.domains.len() - 1 - i],
             Const => self.k.constant_type(head),
             _ => return Ok(true),
         };
-        let paid = self.address.is_some();
         let want = self.k.node(goal);
         let mut depth = 0usize;
         // Track one carrier by binder level. Forgetting an earlier
         // constraint only sends more tuples to the full probe.
         let mut carrier = None;
         loop {
-            if paid {
-                ty = self.k.whnf(ty)?;
-            } else {
-                self.k.tick()?;
-            }
+            ty = self.k.whnf(ty)?;
             match self.k.node(ty) {
                 Pi(q, dom, b, Binder::Implicit)
                     if arity != 0 || !matches!(want, Pi(_, _, _, Binder::Implicit)) =>
                 {
-                    if !paid && q == Qty::Many {
+                    if q == Qty::Many {
                         if let Some(i) = self.carrier_var(dom) {
                             carrier = depth.checked_sub(i);
                         }
@@ -858,7 +739,7 @@ impl Search<'_> {
                     ty = b;
                 }
                 Pi(q, _, _, _) => return Ok(matches!(want,Pi(r,_,_,_) if r==q)),
-                Var(i) if !paid && i < depth && carrier == Some(depth - i) => {
+                Var(i) if i < depth && carrier == Some(depth - i) => {
                     // A resolved implicit dictionary requires a named
                     // carrier or a local type parameter. Neither can
                     // accept an argument or expose an additive offer.
@@ -870,8 +751,8 @@ impl Search<'_> {
                             _ => true,
                         });
                 }
-                Var(i) if !paid && i >= depth => return Ok(arity == 0),
-                App(f, _) if !paid && matches!(self.k.node(f), Var(i) if i >= depth) => {
+                Var(i) if i >= depth => return Ok(arity == 0),
+                App(f, _) if matches!(self.k.node(f), Var(i) if i >= depth) => {
                     return Ok(arity == 0);
                 }
                 _ => {
@@ -919,36 +800,15 @@ impl Search<'_> {
         Ok(None)
     }
     fn short(&mut self, goal: Id, atoms: &[Id]) -> Result<Option<Id>, String> {
-        let mut hits = Vec::new();
+        // The AIR trace is a separate deterministic certificate of the
+        // first successful short probe. Every trial must be retained.
         for size in 0..=2 {
-            // The short trace must retain every trial. Only void can
-            // arrive here without the driver reducing its target first.
-            let filter = goal != self.k.void()
-                && (self.address.is_some() || (self.trace.is_none() && size != 0));
             for (h, &head) in atoms.iter().enumerate() {
-                if filter && !self.possible(head, size, goal)? {
-                    continue;
+                if let Some(first) = self.spines(head, size, [atoms, atoms], |s, t, x, y| {
+                    s.attempt(t, goal, h, x, y)
+                })? {
+                    return Ok(Some(first));
                 }
-                let first = self.spines(head, size, [atoms, atoms], |s, t, x, y| {
-                    if s.attempt(t, goal, h, x, y)? {
-                        if s.address.is_none() {
-                            return Ok(true);
-                        }
-                        hits.push(t);
-                    }
-                    Ok(false)
-                })?;
-                if first.is_some() {
-                    return Ok(first);
-                }
-            }
-            // The indexed-eliminator tactic uses shortest spines. Decode
-            // ties in the same order as ordinary short search.
-            if !hits.is_empty() {
-                let (decoder, pool) = self.address.as_mut().unwrap();
-                return Ok(decoder
-                    .select(hits.len(), pool, |i, _| label(self.k, &self.names, hits[i]))
-                    .map(|i| hits[i]));
             }
         }
         Ok(None)
@@ -966,6 +826,14 @@ impl Search<'_> {
             return None;
         }
         let (decoder, pool) = self.address.as_mut()?;
+        // Bias an ordinary fresh draw toward introduction over recursion.
+        // Child indices and the intervals used for replay never change.
+        if decoder.ordinary()
+            && intro.is_some()
+            && matches!(plans.first(), Some(Candidate::Rule(plan)) if plan.current().is_some())
+        {
+            decoder.prefer(count - 1);
+        }
         decoder.select(count, pool, |i, _| {
             if let Some(plan) = plans.get(i) {
                 return label(self.k, &self.names, plan.head());
@@ -981,10 +849,17 @@ impl Search<'_> {
     fn pick(&mut self, choice: Choice) -> Option<Plan> {
         match choice {
             Candidate::Rule(plan) => Some(plan),
-            Candidate::Inferred { operands, .. } => {
+            Candidate::Inferred { head, operands } => {
                 let (decoder, pool) = self.address.as_mut()?;
-                let i = decoder.uniform(operands.len(), pool)?;
-                Some(Plan::new(operands[i], Vec::new(), Vec::new(), None))
+                let count = operands.short.len() + usize::from(operands.resolve.is_some());
+                let i = decoder.uniform(count, pool)?;
+                if let Some(&raw) = operands.short.get(i) {
+                    Some(Plan::new(raw, Vec::new(), Vec::new(), None))
+                } else {
+                    let mut plan = Plan::new(head, Vec::new(), Vec::new(), None);
+                    plan.resolve = operands.resolve;
+                    Some(plan)
+                }
             }
         }
     }
@@ -1133,15 +1008,85 @@ impl Search<'_> {
                     _ => break,
                 }
             }
-            if self
-                .k
-                .rigid_head(ty)
-                .is_none_or(|got| got == want || got == NAT && want == INT)
+            if !matches!(self.k.node(ty), Pi(..))
+                && self
+                    .k
+                    .rigid_head(ty)
+                    .is_none_or(|got| got == want || got == NAT && want == INT)
             {
                 out.push(atom);
             }
         }
         Ok(out.into())
+    }
+
+    // A short application can check even when a backwards match cannot
+    // determine its result (widening, a projected method, a flexible
+    // carrier). Only test heads without a plan. A successful application
+    // is a distinct proof, even if it leaves exactly the same resources.
+    fn short_choice(
+        &mut self,
+        head: Id,
+        atoms: &[Id],
+        goal: Id,
+        seen: &mut SpineSet,
+        depth: usize,
+    ) -> Result<Vec<Id>, String> {
+        let mut operands = Vec::new();
+        let mut domains = [None; 2];
+        let mut inspected = false;
+        for size in 1..=2 {
+            if !self.possible(head, size, goal)? {
+                continue;
+            }
+            if !inspected {
+                inspected = true;
+                let ty = match self.k.node(head) {
+                    Var(i) => Some(self.domains[self.domains.len() - 1 - i]),
+                    Const => Some(self.k.constant_type(head)),
+                    _ => None,
+                };
+                let locals = Hypotheses {
+                    domains: &self.domains,
+                    givens: &self.givens,
+                };
+                if let Some(mut ty) = ty {
+                    // At positive depth an explicit projected head already
+                    // owns this application. At the boundary the checked
+                    // spine table unifies its two spellings.
+                    if depth > 0 && self.k.application_path(ty)?.is_some() {
+                        break;
+                    }
+                    if !self.k.possible_instances(ty, locals, self.source.scope)? {
+                        break;
+                    }
+                    for domain in &mut domains {
+                        while let Pi(_, dom, body, binder) = self.k.node(ty) {
+                            ty = body;
+                            if binder != Binder::Implicit {
+                                *domain = self.k.rigid_head(dom);
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            let first = self.operands(atoms, domains[0])?;
+            if first.is_empty() {
+                continue;
+            }
+            let second = self.operands(atoms, if size == 2 { domains[1] } else { None })?;
+            self.spines(head, size, [&first, &second], |s, term, _, _| {
+                if Target::Proof(goal)
+                    .probe_once(s, term, Some(seen))?
+                    .is_some()
+                {
+                    operands.push(term);
+                }
+                Ok(false)
+            })?;
+        }
+        Ok(operands)
     }
 
     // Ordinary backward rules own their premises. When those premises
@@ -1155,39 +1100,68 @@ impl Search<'_> {
     ) -> Result<Vec<Choice>, String> {
         let mut choices = Vec::new();
         for &head in atoms {
+            if let Target::Proof(goal) = target {
+                if matches!(self.k.node(goal), Pi(..)) && !self.possible(head, 0, goal)? {
+                    continue;
+                }
+            }
             if target.probe(self, head)?.is_some() {
                 choices.push(Choice::Rule(Plan::new(head, Vec::new(), Vec::new(), None)));
             }
         }
+        let mut seen = SpineSet::default();
         for &head in atoms {
-            match self.plan(target, head, depth)? {
-                Some(Candidate::Rule(plan)) => choices.push(Choice::Rule(plan)),
+            let mut short = match self.plan(target, head, depth)? {
+                Some(Candidate::Rule(plan)) => {
+                    choices.push(Choice::Rule(plan));
+                    continue;
+                }
                 Some(Candidate::Inferred { operands, .. }) => {
                     let first = self.operands(atoms, operands[0])?;
-                    if first.is_empty() {
-                        continue;
-                    }
-                    let second = self.operands(atoms, operands.get(1).copied().flatten())?;
-                    if second.is_empty() {
-                        continue;
-                    }
-                    let mut seen = SpineSet::default();
                     let mut terms = Vec::new();
-                    self.spines(head, operands.len(), [&first, &second], |s, t, _, _| {
-                        s.k.tick()?;
-                        if target.probe_once(s, t, Some(&mut seen))?.is_some() {
-                            terms.push(t);
-                        }
-                        Ok(false)
-                    })?;
-                    if !terms.is_empty() {
-                        choices.push(Choice::Inferred {
-                            head,
-                            operands: terms,
-                        });
+                    if !first.is_empty() {
+                        let second = self.operands(atoms, operands.get(1).copied().flatten())?;
+                        self.spines(head, operands.len(), [&first, &second], |s, t, _, _| {
+                            s.k.tick()?;
+                            if target.probe_once(s, t, Some(&mut seen))?.is_some() {
+                                terms.push(t);
+                            }
+                            Ok(false)
+                        })?;
+                    }
+                    terms
+                }
+                None => match target {
+                    Target::Proof(goal) => {
+                        self.short_choice(head, atoms, goal, &mut seen, depth)?
+                    }
+                    Target::Witness(_) => continue,
+                },
+            };
+            // Unsolved implicit operands can require a shared substitution
+            // across several subproofs. A head still owns only one weight.
+            let mut resolve = None;
+            if let (true, Target::Proof(goal)) = (self.limits.resolution, target) {
+                let ty = match self.k.node(head) {
+                    Const => Some(self.k.constant_type(head)),
+                    Var(i) => Some(
+                        self.k
+                            .weaken(self.domains[self.domains.len() - i - 1], i + 1)?,
+                    ),
+                    _ => None,
+                };
+                if let Some(ty) = ty {
+                    if crate::relational::viable(self.k, goal, head, ty, &self.domains, &mut short)?
+                    {
+                        resolve = Some(ty);
                     }
                 }
-                _ => (),
+            }
+            if !short.is_empty() || resolve.is_some() {
+                choices.push(Choice::Inferred {
+                    head,
+                    operands: Applications { short, resolve },
+                });
             }
         }
         Ok(choices)
@@ -1227,8 +1201,8 @@ impl Search<'_> {
             }
             _ => return Ok(None),
         };
-        // Decoded paths retain their original alternatives and charges.
-        let scope = self.address.is_none().then_some(self.source.scope);
+        // The candidate and the final application see the same dictionaries.
+        let scope = Some(self.source.scope);
         let needs = crate::elab::premises(
             self.k,
             head,
@@ -1280,7 +1254,7 @@ impl Search<'_> {
         };
         Some(self.k.push(node))
     }
-    fn eliminate(&mut self, goal: Id, choices: &mut Vec<Choice>) -> Result<Option<Id>, String> {
+    fn eliminate(&mut self, goal: Id, choices: &mut Vec<Choice>) -> Result<(), String> {
         let d = self.domains.len();
         for i in 0..d {
             if self.grades[d - 1 - i] != Qty::One {
@@ -1320,13 +1294,11 @@ impl Search<'_> {
                     };
                     let mut available = self.grades.clone();
                     residual.restrict(&mut available);
-                    if let Some(t) = self.premises(call, rest, goal, available, choices)? {
-                        return Ok(Some(t));
-                    }
+                    self.premises(call, rest, goal, available, choices)?;
                 }
             }
         }
-        Ok(None)
+        Ok(())
     }
     fn premises(
         &mut self,
@@ -1335,13 +1307,13 @@ impl Search<'_> {
         goal: Id,
         available: Vec<Qty>,
         choices: &mut Vec<Choice>,
-    ) -> Result<Option<Id>, String> {
+    ) -> Result<(), String> {
         let mut subgoals = Vec::new();
         loop {
             let t = self.k.whnf(ty)?;
             let Pi(q, dom, cod, Binder::Arrow) = self.k.node(t) else {
                 if !self.k.equal_at(t, goal, self.domains.len())? {
-                    return Ok(None);
+                    return Ok(());
                 }
                 break;
             };
@@ -1354,11 +1326,8 @@ impl Search<'_> {
             ty = self.k.subst(cod, TYPE)?;
         }
         let plan = Plan::new(f, subgoals, available, None);
-        if self.address.is_some() {
-            choices.push(Choice::Rule(plan));
-            return Ok(None);
-        }
-        self.apply(plan, goal)
+        choices.push(Choice::Rule(plan));
+        Ok(())
     }
 }
 
@@ -1512,12 +1481,16 @@ pub fn fill(
     k: &mut Kernel,
     source: Candidates<'_>,
     goal: crate::elab::Goal,
-    address: Option<(&mut Decoder, &mut Pool)>,
+    address: (&mut Decoder, &mut Pool),
     partial: bool,
 ) -> Result<Option<Suggestion>, String> {
     let mut s = Search {
-        limits: Limits::default(),
-        address,
+        limits: Limits {
+            resolution: crate::relational::eligible(k, source, goal.ty)?,
+            credit: ports::Credit::new(k),
+            ..Limits::default()
+        },
+        address: Some(address),
         request: Request {
             limit: if partial { goal.domains.len() } else { 0 },
             ..Request::default()

@@ -156,6 +156,7 @@ pub enum Tree {
     Leaf(usize),
     Both(usize, usize),
 }
+#[derive(Clone)]
 pub struct Candidate {
     pub clause: usize,
     pub shape: Vec<Tree>,
@@ -192,6 +193,7 @@ pub enum HeadIndex {
     Private,
 }
 
+#[derive(Clone)]
 pub struct Clause {
     pub label: String,
     pub constructor: Option<String>,
@@ -409,6 +411,7 @@ impl Aggregate {
 
 /// A checked scalar binding of a directly queried family. The byte range
 /// names the declaration in the source, including for a split equation.
+#[derive(Clone)]
 pub struct PublicLocal {
     pub name: String,
     pub span: std::ops::Range<usize>,
@@ -922,6 +925,51 @@ impl Program {
 }
 
 impl Program {
+    // Projection consumes raw clauses and filters resolution in place.
+    // Copy only its inputs and start all derived caches empty. The caller
+    // publishes the projection only on a complete answer.
+    pub(crate) fn projection_input(&self, k: &mut Kernel) -> Result<Self, String> {
+        debug_assert!(self.queries.is_empty());
+        for clause in &self.clauses {
+            k.charge(1 + clause.nodes.len());
+        }
+        for candidate in &self.candidates {
+            k.charge(1 + candidate.shape.len());
+        }
+        for ids in self.resolution.values() {
+            k.charge(ids.len());
+        }
+        k.charge(self.offers.len() + self.result_families.len() + self.public_locals.len());
+        k.check_budget()?;
+        Ok(Self {
+            offers: self.offers.clone(),
+            candidates: self.candidates.clone(),
+            constraint_clauses: self.constraint_clauses.clone(),
+            clauses: self.clauses.clone(),
+            public_locals: self.public_locals.clone(),
+            resolution: self.resolution.clone(),
+            result_families: self.result_families.clone(),
+            ..Self::default()
+        })
+    }
+
+    pub(crate) fn discard_declarations(&mut self, k: &Kernel, objects: &[Id]) {
+        self.result_families
+            .retain(|&id, _| k.declaration_index(id).is_some());
+        self.public_locals.retain(|name, _| k.declared(name));
+        if !objects.is_empty() {
+            // Opening an installed bundle can offer declarations older
+            // than the checkpoint, so signature membership won't do.
+            let rejected: HashSet<_> = objects.iter().copied().collect();
+            self.resolution.retain(|_, ids| {
+                while ids.last().is_some_and(|id| rejected.contains(id)) {
+                    ids.pop();
+                }
+                !ids.is_empty()
+            });
+        }
+    }
+
     // Remember only established, rigid family identities. Forward a
     // bare alias in one lookup. Reducible applications need a trial.
     fn result_family(&self, k: &Kernel, ty: Id) -> Option<Id> {

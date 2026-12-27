@@ -1,10 +1,10 @@
 use super::*;
-use crate::decoder::Mode;
-use crate::lf_parse::{replay, Signature};
+use crate::decoder::{Mode, Walk};
+use crate::lf_parse::replay;
 
 fn paid(text: &str, depth: Depth, bits: &str, steps: usize) -> Result<String, String> {
     let mut k = Kernel::new(crate::DEFAULT_STEPS);
-    let p = crate::discovery::parser(text)?;
+    let mut p = crate::discovery::parser(text)?;
     let mode = Walk {
         mode: Mode::Address(bits.into()),
         finite: false,
@@ -15,7 +15,12 @@ fn paid(text: &str, depth: Depth, bits: &str, steps: usize) -> Result<String, St
         log: false,
         cold: false,
     };
-    crate::discovery::bit_synthesis(p, &mut k, &mode, steps, false, depth)
+    let output = crate::cli::Output::Decode {
+        walk: mode,
+        proof: None,
+    };
+    crate::discovery::entry(&mut p, &mut k, &output, true, false, Some(depth), steps)?
+        .ok_or_else(|| "expected synthesis".into())
 }
 
 // There is exactly one head at each unfinished node. Exhaustion reaches
@@ -59,21 +64,20 @@ fn forced_paths_use_heap_frames() {
 }
 
 fn ordinary(text: &str, depth: Depth, fuel: usize) -> Result<(String, usize), String> {
-    let mut k = Kernel::new(crate::DEFAULT_STEPS);
+    let mut k = Kernel::new(fuel);
     let mut p = crate::discovery::parser(text)?;
-    let (_, ty) = p.synthesis_goal(&mut k, Signature::General)?;
-    let mut left = fuel;
-    let answer = k.trial(&mut left, |k| {
-        let before = k.push(Decide);
-        match search(k, p.candidates(), ty, depth) {
-            Ok(answer) => Ok(answer.text),
-            Err(reason) => {
-                assert_eq!(k.push(Decide), before + 1);
-                Ok(reason)
-            }
-        }
-    })?;
-    Ok((answer, fuel - left))
+    let answer = match crate::discovery::run(&mut p, &mut k, false, Some(depth)) {
+        Ok(()) => p
+            .certificates
+            .trim()
+            .split_once(" = ")
+            .unwrap()
+            .1
+            .to_string(),
+        Err(_) if k.remaining_steps() == 0 => "budget_exhausted\n".into(),
+        Err(reason) => reason,
+    };
+    Ok((answer, fuel - k.remaining_steps()))
 }
 
 #[test]
@@ -94,9 +98,11 @@ fn deepen_after_rejected_continuations() -> Result<(), String> {
     assert!(paid(goal, old, "1111", fuel)?.ends_with(" no_answer\n"));
     assert!(paid(goal, deeper, "1111", fuel)?.ends_with(&format!(" go = {term}\n")));
     let short = goal.replace("next seed", "seed");
+    // Changing the fixed tree can change its cost. A shallower proof
+    // remains reachable at every sufficient depth.
     assert_eq!(
-        ordinary(&short, old, fuel)?,
-        ordinary(&short, deeper, fuel)?
+        ordinary(&short, old, fuel)?.0,
+        ordinary(&short, deeper, fuel)?.0
     );
     Ok(())
 }
@@ -111,7 +117,7 @@ fn deepening_preserves_a_local_given() -> Result<(), String> {
         .starts_with("unresolved"));
     let (term, _) = ordinary(text, Depth(5), fuel)?;
     assert!(term.contains("step (step (step (step seed)))"));
-    assert!(paid(text, Depth(5), "011110", fuel)?.ends_with(&format!(" go = {term}\n")));
+    assert!(paid(text, Depth(5), "11110", fuel)?.ends_with(&format!(" go = {term}\n")));
     Ok(())
 }
 
@@ -120,11 +126,11 @@ fn depth_selects_one_fixed_paid_tree() -> Result<(), String> {
     let text = "a : type\nstop : a\nagain : a -o a\n%synth go : a";
     let fuel = crate::DEFAULT_STEPS;
     let old = paid(text, Depth::default(), "11111", fuel)?;
-    assert!(old.starts_with("1111 [15/16, 16/16) go = "));
-    assert!(paid(text, Depth(5), "1111", fuel)?.ends_with(" need_bit 2\n"));
-    let deep = paid(text, Depth(5), "11111", fuel)?;
-    assert!(deep.starts_with("11111 [31/32, 32/32) go = "));
-    assert_eq!(deep.matches("again").count(), 5);
+    assert!(old.starts_with("11111 [31/32, 32/32) go = "));
+    assert!(paid(text, Depth(5), "11111", fuel)?.ends_with(" need_bit 2\n"));
+    let deep = paid(text, Depth(5), "111111", fuel)?;
+    assert!(deep.starts_with("111111 [63/64, 64/64) go = "));
+    assert_eq!(deep.matches("again").count(), 6);
     Ok(())
 }
 
@@ -218,5 +224,54 @@ fn linear_retry_fuel_is_monotone() -> Result<(), String> {
             assert_eq!(cost, used);
         }
     }
+    Ok(())
+}
+
+// Both the short-application probe and shared LF resolution can produce
+// "pack witness". It owns a single leaf. Its sibling needs a nested
+// derivation and leaves the same (empty) residual, so both must survive.
+#[test]
+fn shared_operands_and_short_spines_have_disjoint_addresses() -> Result<(), String> {
+    let prefix = "a : type\ntoken : type -> type\npack : {0 t : type}. token t -o nat\n\
+        witness : token a\nsource : type\nstart : source\nmore : source -o token a\n\
+        higher : (a -o a) -o nat\n%synth chosen : nat\n";
+    let fuel = crate::DEFAULT_STEPS;
+    for (bits, interval, term) in [
+        ("00", "[0/4, 1/4)", "pack witness"),
+        ("01", "[1/4, 2/4)", "pack (more start)"),
+        ("1", "[1/2, 2/2)", "higher (x => x)"),
+    ] {
+        let text =
+            format!("{prefix}valid : nat -> type\nok : valid ({term})\ncheck : valid chosen = ok");
+        let answer = format!("{bits} {interval} chosen = {term}\n");
+        for src in [prefix, &text] {
+            assert_eq!(paid(src, Depth::default(), bits, fuel)?, answer);
+        }
+        assert_eq!(ordinary(&text, Depth::default(), fuel)?.0, term);
+        assert_eq!(
+            replay(
+                &Default::default(),
+                &text,
+                &format!("chosen = {term}\n"),
+                fuel
+            )?,
+            1
+        );
+    }
+    Ok(())
+}
+
+// Eta contraction changes the LF graph. A function at any telescope
+// prefix and a lambda with the same behavior are separate leaves.
+#[test]
+fn neutral_and_introduced_functions_both_replay() -> Result<(), String> {
+    let src = "a : type\nb : type\n%synth apply : (1 f : a -o b, 1 x : a) -> b";
+    let fuel = crate::DEFAULT_STEPS;
+    for (i, term) in ["f => f", "f x => f x"].into_iter().enumerate() {
+        let proof = format!("apply = {term}\n");
+        assert!(paid(src, Depth::default(), &i.to_string(), fuel)?.ends_with(&proof));
+        assert_eq!(replay(&Default::default(), src, &proof, fuel)?, 1);
+    }
+    assert_eq!(ordinary(src, Depth::default(), fuel)?.0, "f x => f x");
     Ok(())
 }

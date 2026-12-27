@@ -1,7 +1,7 @@
 //! Necessary resource conditions for independent ordinary premises.
 //! Erase indices to rigid families and admit a free choice everywhere.
 //! Failure to classify any possible producer leaves ordinary search alone.
-use super::{Argument, Binder, Id, Kernel, Plan, Premise, Qty, Search, INT, NAT, TYPE};
+use super::{Argument, Binder, Choice, Id, Kernel, Plan, Premise, Qty, Search, INT, NAT, TYPE};
 use crate::lf::Node::{App, Pi};
 use crate::matching::{assign, Work};
 use std::{
@@ -254,14 +254,68 @@ impl Support {
         let Some(rows) = &self.rows else {
             return Ok(false);
         };
-        Ok(credit.attempt(k, |_, work| blocked(plan, rows, work))? == Some(true))
+        Ok(credit.attempt(k, |_, work| blocked(plan, rows, work, None))? == Some(true))
+    }
+
+    // Rank the first fresh draw using the outer rule's necessary cover.
+    // A bare head removes its local resource. A unary linear rule replaces
+    // the current demand by its domain. Other shapes retain their priority.
+    // This is scheduling only. Every original interval stays reachable.
+    pub(super) fn preferred(
+        &self,
+        k: &mut Kernel,
+        credit: &mut Credit,
+        parent: &Plan,
+        choices: &[Choice],
+    ) -> Result<usize, String> {
+        let Some(rows) = self.rows.as_ref().filter(|_| self.applies(parent)) else {
+            return Ok(0);
+        };
+        for (i, choice) in choices
+            .iter()
+            .take(choices.len().saturating_sub(1))
+            .enumerate()
+        {
+            let Choice::Rule(child) = choice else {
+                return Ok(i);
+            };
+            let unlikely = credit.attempt(k, |k, work| {
+                work.take(parent.available.len())?;
+                let mut projected = parent.clone();
+                match k.node(child.head) {
+                    super::Var(j) => {
+                        let slot = projected.available.len() - 1 - j;
+                        projected.available[slot] = Qty::Zero;
+                    }
+                    super::Const => (),
+                    _ => return None,
+                }
+                let replacement = match child.needs.as_ref() {
+                    [] => {
+                        projected.next += 1;
+                        None
+                    }
+                    [Premise {
+                        grade: Qty::One,
+                        domain,
+                        argument: Argument::Search,
+                    }] => Some(family(k, *domain, work)?),
+                    _ => return None,
+                };
+                blocked(&projected, rows, work, replacement)
+            })?;
+            if unlikely != Some(true) {
+                return Ok(i);
+            }
+        }
+        Ok(choices.len().saturating_sub(1))
     }
 }
 
 // Restrict the table to the actual residual before asking for a cover.
 // Each selected footprint takes exactly those lexical slots, so a real
 // completion supplies a cover. A timeout never certifies a missing cover.
-fn blocked(plan: &Plan, rows: &Rows, work: &mut Work) -> Option<bool> {
+fn blocked(plan: &Plan, rows: &Rows, work: &mut Work, replacement: Option<Id>) -> Option<bool> {
     work.take(plan.available.len())?;
     let mut linear = 0;
     let ids = plan
@@ -279,6 +333,14 @@ fn blocked(plan: &Plan, rows: &Rows, work: &mut Work) -> Option<bool> {
         .checked_sub(plan.needs.len() - plan.next)?;
     let tail = &rows.suffix[start..];
     work.take(tail.len())?;
+    let mut updated;
+    let tail = if let Some(demand) = replacement {
+        updated = tail.to_vec();
+        *updated.first_mut()? = demand;
+        updated.as_slice()
+    } else {
+        tail
+    };
     let mut counts = HashMap::new();
     for p in tail {
         let count = counts.entry(*p).or_insert(0usize);

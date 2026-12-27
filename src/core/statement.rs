@@ -2,8 +2,8 @@
 //! later declaration. Check the preceding declarations once, then suspend
 //! at the already typed request. Query-only entries can freeze all goals.
 use super::{
-    evidence, Binding, Candidates, Certificate, CheckedImports, Declaration, Input, Kernel,
-    Modules, Parser, Scope, Search, Signature, Token,
+    cursor, evidence, Binding, Candidates, Certificate, CheckedImports, Declaration, Input, Kernel,
+    Modules, Parser, Request, Scope, Search, Token,
 };
 use crate::frontend::{Id, Query};
 use std::collections::HashSet;
@@ -53,64 +53,153 @@ impl Tail {
     }
 }
 
-/// The checked request and its continuation. Only the prefix contributes
-/// candidates. Every assignment gets the same untouched source tail.
-pub struct Synthesis {
-    binding: Binding,
-    scope: Scope,
-    objects: Vec<Id>,
-    tail: Option<Box<Tail>>,
+/// Discovery follows one path through every outstanding obligation.
+/// Only text crosses the proposal boundary, including for dependent goals.
+pub enum Obligation<'a> {
+    Fill(Candidates<'a>, Request),
+    Queries(&'a mut crate::frontend::Program, &'a [Id]),
+}
+
+/// The first checked request pins the signature and token cursor. A new
+/// address replays decisions after this point in their original order.
+pub struct Synthesis<'a> {
+    input: &'a mut Parser,
+    kernel: &'a mut Kernel,
+    first: Binding,
+    prefix: cursor::Checkpoint,
+    verbose: bool,
+    queries: bool,
 }
 
 impl Parser {
-    pub fn synthesis(mut self, k: &mut Kernel) -> Result<Synthesis, String> {
-        let binding = self.read_synthesis_binding(k, Signature::General, None, false)?;
-        let scope = std::mem::take(&mut self.scope);
-        let objects = std::mem::take(&mut self.objects);
-        let tail = (!self.peek().is_empty()).then(|| Box::new(Tail::capture(self)));
-        Ok(Synthesis {
-            binding,
-            scope,
-            objects,
-            tail,
-        })
+    fn advance(&mut self, k: &mut Kernel, verbose: bool) -> Result<Option<Binding>, String> {
+        while !self.peek().is_empty() {
+            let line = self.tokens[self.at].line;
+            match self.start(k).map_err(|e| self.failure(line, e))? {
+                Declaration::Await(b) => return Ok(Some(b)),
+                Declaration::Checked(msg) if verbose => self.reports.push((line, msg)),
+                Declaration::Checked(_) => (),
+            }
+        }
+        Ok(None)
     }
-}
 
-impl Synthesis {
-    pub fn goal(&self) -> (&str, Id, Candidates<'_>) {
-        (
-            &self.binding.name,
-            self.binding.ty,
-            Candidates {
-                objects: &self.objects,
-                scope: &self.scope,
-            },
+    fn failure(&self, line: usize, e: String) -> String {
+        format!(
+            "LF declaration at line {} (near line {}): {}",
+            line, self.tokens[self.at].line, e
         )
     }
 
-    pub fn has_tail(&self) -> bool {
-        self.tail.is_some()
-    }
-
-    /// Inside a kernel trial, supply the exact rendered assignment. Only a
-    /// failed continuation is retryable. Cancellation and exhaustion take
-    /// precedence over a rejection, even on the very last paid step.
-    pub fn check_tail(&self, k: &mut Kernel, text: &str) -> Result<Option<String>, String> {
-        let Some(tail) = &self.tail else {
+    pub fn synthesis<'a>(
+        &'a mut self,
+        k: &'a mut Kernel,
+        verbose: bool,
+    ) -> Result<Option<Synthesis<'a>>, String> {
+        if self.discovery.is_none() {
+            return Err("expected discovery input".into());
+        }
+        if self.peek().is_empty() && self.at == 0 {
+            return Err("empty LF source".into());
+        }
+        let queries = self.has_queries();
+        let verbose = verbose && !queries;
+        let Some(first) = self.advance(k, verbose)? else {
+            self.finish_program(k)?;
             return Ok(None);
         };
-        let mut input = tail.resume(&self.scope);
-        let mut proof = Certificate::new(text, &self.scope, false)?;
-        input.supply(k, &mut proof, &self.binding)?;
-        proof.finish(text)?;
-        let result = input.next_binding(k);
-        k.check_budget()?;
-        match result {
-            Ok(None) => Ok(None),
-            Ok(Some(b)) => Err(at(b.line, "bit search expects a single %synth".into())),
-            Err(reason) => Ok(Some(reason)),
+        Ok(Some(Synthesis {
+            prefix: cursor::Checkpoint::capture(self, k),
+            input: self,
+            kernel: k,
+            first,
+            verbose,
+            queries,
+        }))
+    }
+}
+
+impl Synthesis<'_> {
+    pub fn name(&self) -> &str {
+        &self.first.name
+    }
+    pub fn check_budget(&self) -> Result<(), String> {
+        self.kernel.check_budget()
+    }
+    pub fn remaining(&self) -> usize {
+        self.kernel.remaining_steps()
+    }
+    // Entries without queries only need the derived program for an
+    // explicit diagnostic. Lowering pending source rows already ran.
+    pub fn project(self) -> Result<(), String> {
+        self.input.finish_program(self.kernel)
+    }
+
+    pub fn has_tail(&self) -> bool {
+        !self.input.peek().is_empty() || !self.input.pending_search.is_empty()
+    }
+
+    // A failed path spends its fuel but leaves no declarations, raw term
+    // IDs, reports, or evidence behind. A census rolls back successes too.
+    pub fn follow(
+        &mut self,
+        left: &mut usize,
+        retain: bool,
+        mut step: impl FnMut(&mut Kernel, Obligation<'_>) -> Result<Option<String>, String>,
+    ) -> Result<Option<String>, String> {
+        let input = &mut *self.input;
+        let mut answer = None;
+        let start = *left;
+        let result = self.kernel.trying(left, |k| {
+            let mut next;
+            let mut b = &self.first;
+            loop {
+                let text = k
+                    .branch_proposal(|k| step(k, Obligation::Fill(input.candidates(), b.request)))
+                    .map_err(|e| input.failure(b.line, e))?;
+                let Some(text) = text else { return Ok(None) };
+                let msg = input
+                    .accept(k, b, text)
+                    .and_then(|(term, text)| input.finish(k, b, term, &text))
+                    .map_err(|e| input.failure(b.line, e))?;
+                if self.verbose {
+                    input.reports.push((b.line, msg));
+                }
+                let Some(binding) = input.advance(k, self.verbose)? else {
+                    break;
+                };
+                next = binding;
+                b = &next;
+            }
+            cursor::finalize(input, k, |input, k| {
+                let mut text = input.certificates.clone();
+                if self.queries {
+                    input.finish_program(k)?;
+                    let Some(queries) =
+                        step(k, Obligation::Queries(&mut input.program, &input.objects))?
+                    else {
+                        return Ok(None);
+                    };
+                    text.push_str(&queries);
+                } else {
+                    input.lower_search(k)?;
+                }
+                answer = Some(text);
+                Ok(retain.then_some(()))
+            })
+        });
+        if !matches!(result, Ok(Some(()))) {
+            self.prefix.restore(input, self.kernel);
+            if retain {
+                self.kernel.charge(start - *left);
+            }
         }
+        if *left == 0 {
+            return Ok(None);
+        }
+        self.kernel.check_budget()?;
+        result?;
+        Ok(answer)
     }
 }
 

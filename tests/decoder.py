@@ -1693,8 +1693,32 @@ later : (0 x y : int) ->
     assert run("alpha : type\n%synth p : alpha -o alpha + alpha","--bits","11","--weight","inl=3","--proof")==["p = x => inr (x)"]
     assert run("alpha : type\n%synth absent : not alpha","--luby","512")==["no_answer"]
     assert "cases" in run("alpha : type\nbeta : type\n%synth swap : alpha + beta -o beta + alpha","--proof","--bit-depth","5")[0]
+    # Replay each syntactically distinct caller at its reported address.
+    # The graph must retain the exact number of supplied lambdas.
+    def callers(src, *flags):
+        proof = Path(directory) / "caller.proof"
+        checker = Path(sys.argv[2]).resolve() if len(sys.argv) > 2 else binary
+        rows = run(src, *flags, "--bit-depth", "8")
+        reached = {}
+        graphs = set()
+        for line in rows:
+            bits, left, right, text = bounded(line)
+            args = (*flags, "--range", "--bits", bits)
+            assert run(src, *args) == [line]
+            assert run(src, *args, "--proof") == [text]
+            graph = run(src, *args, "--proof-graph")
+            proof.write_text(text + "\n")
+            assert subprocess.check_output([checker, "--compile-proof", proof, file],
+                                           text=True, timeout=15).splitlines() == graph
+            graphs.add(tuple(graph))
+            reached[text] = (bits, right-left)
+        assert len(graphs) == len(reached) == len(rows)
+        assert run(src, "--proof")[0] in reached
+        return reached
+
     dep=(examples/"dependent.no").read_text()
-    assert run(dep,"--proof","--bits","-")==run(dep,"--proof")
+    assert set(callers(dep)) == {"intro = build", "intro = n => build n",
+                                 "intro = n p => build n p", "intro = n p q => build n p q"}
     exists=(examples/"choose.no").read_text()
     assert run(exists,"--bits","0")==["0 [0/2, 1/2) no_answer"]
     assert run(exists,"--proof","--weight","b=3","--bits","1")==["example = mk b pb qb"]
@@ -1702,12 +1726,16 @@ later : (0 x y : int) ->
     exchange=(examples/"exchange.no").read_text()
     assert run(exchange,"--bits","-")==["- [0/1, 1/1) need_bit 2"]
     assert run(exchange,"--bit-depth","0")==["depth_exhausted"]
-    leaves=run(exchange,"--bit-depth","1")
-    assert [bounded(line)[-1].split(" => ")[-1] for line in sorted(leaves)]==["f y x","f x y"]
-    for i,line in enumerate(sorted(leaves)):
-        assert run(exchange,"--range","--bits",str(i)+"111")==[line]
-        assert run(exchange,"--proof","--bits",str(i))==[bounded(line)[-1]]
-    assert run(exchange,"--proof","--bit-depth","1")==[bounded(leaves[0])[-1]]
+    orders = callers(exchange)
+    direct = "exchange = f => f"
+    partial = "exchange = f x => f x"
+    swapped = "exchange = f x y => f y x"
+    normal = "exchange = f x y => f x y"
+    assert set(orders) == {direct, partial, swapped, normal}
+    assert orders[swapped][1] == orders[normal][1]
+    for text, (bits, _) in orders.items():
+        assert run(exchange, "--bits", bits+"111", "--proof") == [text]
+    assert run(exchange, "--proof", "--bit-depth", "8")[0] in orders
     assert "need_bit" in run(exchange,"--proof","--bits","-",error=True)
     # A checked continuation restricts the original leaves in place. A
     # failed alias and its declarations must not survive into the next trial.
@@ -1762,7 +1790,133 @@ later : (0 x y : int) ->
     assert "missing" in run(failed,"--bit-depth","1",error=True)
     trace=run(failed,"--draw","--trace-draws","--proof",error=True)
     assert "draw=" in trace and "unknown LF name missing" in trace
-    assert "single %synth" in run(exchange+"%synth extra : alpha","--bits","0",error=True)
+    # Build the oracle from supplied evidence, independently of search.
+    # All four candidates for second have the same resource profile.
+    # The first choice determines which two have the required type.
+    def multiple_fills():
+        checker = Path(sys.argv[2]).resolve() if len(sys.argv) > 2 else binary
+        proof = Path(directory) / "fills.proof"
+        family = """%use foundation
+a : type
+x : a
+y : a
+p : a -> type
+px : p x
+ux : p x
+py : p y
+uy : p y
+%synth first : a
+alias : a = first
+%synth second : p alias
+"""
+        checked = """needs : eq a alias x = refl a x
+seen : eq (p x) second ux = refl (p x) ux
+"""
+        # Both clauses print the same answer, but the proofs differ.
+        query = """q : (0 u : a) -> p u -> type
+left : q y uy
+right : q y uy
+%query q alias second
+"""
+        prefixes = {}
+        pairs = {("x", "px"), ("x", "ux"), ("y", "py"), ("y", "uy")}
+        for suffix, accepted in [("", pairs), (checked, {("x", "ux")}), (query, {("y", "uy")})]:
+            src = family + suffix
+            asking = suffix == query
+            file.write_text(src)
+            graphs = {}
+            for a, b in itertools.product("xy", ("px", "ux", "py", "uy")):
+                pair = (f"first = {a}", f"second = {b}")
+                valid = (a, b) in accepted
+                for rule in (("left", "right") if asking else (None,)):
+                    lines = pair + ((f"%check {rule} : (q alias second)",) if rule else ())
+                    proof.write_text("\n".join(lines) + "\n")
+                    result = subprocess.run([checker, "--compile-proof", proof, file],
+                                            capture_output=True, text=True, timeout=15)
+                    assert result.returncode == (0 if valid else 2), (lines, result)
+                    if valid:
+                        graphs[lines] = result.stdout.splitlines()
+            assert len(set(map(tuple, graphs.values()))) == len(graphs)
+
+            def certificate(*args):
+                lines = tuple(run(src, *args, "--proof"))
+                assert lines in graphs, (suffix, args, lines)
+                assert run(src, *args, "--proof-graph") == graphs[lines]
+                return lines
+
+            certificate()
+            certificate("--bit-depth", "8")
+            certificate("--draw", "--seed", "13")
+            # Enumerate every path. A query proof certifies one answer,
+            # so replay each address with the single-answer directive.
+            all_src = src.replace("%query ", "%query all ")
+            modes = [("--bit-depth", "8")]
+            if asking:
+                assert run(all_src) == ["q alias second"] * len(graphs)
+                modes.append(("--draw", "--seed", "13"))
+            for mode in modes:
+                width = 3 if asking else 2
+                rows = run(all_src, *mode)
+                if "--draw" in mode:
+                    traced = subprocess.run([binary, *mode, "--trace-draws", file],
+                                            check=True, capture_output=True, text=True, timeout=15)
+                    assert traced.stdout.splitlines() == rows
+                    draws = [match[1] for line in traced.stderr.splitlines()
+                             if (match := re.match(r"draw=.*? ([01]+ \[0b.*)", line))]
+                    partition(draws)
+                    assert Counter(row for row in draws if not row.endswith(" no_answer")) == Counter(rows[::width])
+                assert len(rows) == width * len(graphs), rows
+                seen = []
+                for i in range(0, len(rows), width):
+                    bits, lo, hi, first = bounded(rows[i])
+                    args = ("--range", "--bits", bits)
+                    assert run(all_src, *args) == rows[i:i+width]
+                    lines = certificate(*args)
+                    assert lines[:2] == (first, rows[i+1])
+                    if not suffix:
+                        prefixes[lines] = (lo, hi)
+                    else:
+                        # Suffixes refine the existing addresses in place.
+                        start, end = prefixes[lines[:2]]
+                        assert start <= lo < hi <= end
+                    if asking:
+                        assert rows[i+2] == "q alias second"
+                    seen.append(lines)
+                assert Counter(seen) == Counter(graphs.keys())
+
+            assert run(src, "--bit-depth", "0") == ["depth_exhausted"]
+            for flag in ("--proof", "--proof-graph"):
+                assert "depth_exhausted" in run(src, "--bit-depth", "0", flag, error=True)
+                assert "budget_exhausted" in run(src, "--draw", "--steps", "1", flag, error=True)
+
+        # Both suffixes pass alone. No assignment satisfies them together.
+        for flag in ("--proof", "--proof-graph"):
+            run(family + checked + query, flag, error=True)
+
+        # A 64-bit address picks every fill except the last. The two
+        # extensions must preserve those picks and split the interval.
+        wide = "".join(f"a{i} : type\nx{i} : a{i}\ny{i} : a{i}\n%synth t{i} : a{i}\n"
+                       for i in range(65))
+        prefix = "10" * 32
+        pending, = run(wide, "--bits", prefix)
+        assert interval(pending)[-1] == "need_bit 2"
+        assert "need_bit" in run(wide, "--bits", prefix, "--proof-graph", error=True)
+        picks = []
+        for bit in "01":
+            address = prefix + bit
+            lines = run(wide, "--bits", address)
+            bits, lo, hi, first = interval(lines[0])
+            assert bits == address and hi - lo == Fraction(1, 2**65)
+            picks.append([first, *lines[1:]])
+            assert run(wide, "--bits", address, "--proof") == picks[-1]
+            proof.write_text("\n".join(picks[-1]) + "\n")
+            expected = subprocess.check_output([checker, "--compile-proof", proof, file],
+                                               text=True, timeout=15)
+            assert run(wide, "--range", "--bits", address, "--proof-graph") == expected.splitlines()
+        assert picks[0][:-1] == picks[1][:-1]
+        assert {p[-1] for p in picks} == {"t64 = x64", "t64 = y64"}
+
+    multiple_fills()
     assert run(exchange,"--steps","1","--bit-depth","4")==["budget_exhausted"]
     # The choice is between first-premise rules, before solving the second.
     route=("alpha : type\nbeta : type\ngamma : type\nepsilon : type\nf : alpha -o beta\ng : gamma -o beta\n"
@@ -1781,11 +1935,14 @@ later : (0 x y : int) ->
         bits,lo,hi,proof=bounded(line)
         assert run(nested,"--range","--bits",bits,"--proof")==[proof]
     transpose=(examples/"transpose.no").read_text()
-    assert "fold x" in run(transpose,"--proof","--bit-depth","0")[0]
+    transposed = callers(transpose)
+    assert len(transposed) == 2 and all("fold x" in text for text in transposed)
+    assert {text.rsplit(" (k", 1)[-1] for text in transposed} == {
+        " => zipWith cons)", " x' => zipWith cons x')"}
     duplicate=transpose[transpose.index("zipWith :"):transpose.index("fold :")].replace("zipWith","alternate")
     tied=transpose.replace("zipWith :",duplicate+"zipWith :")
-    assert "alternate cons" in run(tied,"--proof","--bits","0")[0]
-    assert "zipWith cons" in run(tied,"--proof","--bits","1")[0]
+    assert set(callers(tied)) == set(transposed) | {
+        text.replace("zipWith", "alternate") for text in transposed}
     def inferred_spines():
         # A missing implicit is solved by one or two checked operands.
         # Two acceptable arguments share a single head weight.
@@ -1862,9 +2019,14 @@ later : (0 x y : int) ->
             b,l,r,t=bounded(row)
             assert run(nested,"--range",*f,"--bits",b,"--proof")==[t]
     assert run(typed,"--weight","b=2","--bits","01","--proof")==["%check b : (p 20)"]
-    assert run(exchange,"--weight","y=3","--bits","0","--proof")[0].endswith("f y x")
-    assert run(exchange,"--weight","y=3","--bits","11","--proof")[0].endswith("f x y")
-    assert run(exchange,"--weight","y=3","--bits","1")[0].endswith("need_bit 2")
+    # Only the final argument order observes the y weight.
+    weighted = callers(exchange, "--weight", "y=3")
+    assert weighted.keys() == orders.keys()
+    assert all(weighted[key] == orders[key] for key in (direct, partial))
+    assert weighted[swapped][1] == 3 * weighted[normal][1]
+    assert sum(mass for _, mass in weighted.values()) == 1
+    prefix = weighted[normal][0][:-1]
+    assert run(exchange, "--weight", "y=3", "--bits", prefix)[0].endswith("need_bit 2")
     # Numeric weights address finite domain elements. Tiny choices must
     # survive even if independent rounding would collapse their width.
     domain="%query all between 1 4 _"
@@ -1932,14 +2094,19 @@ later : (0 x y : int) ->
         assert run(program,*flags,"--bits",bounded(row)[0])==[row]
     assert run(loop,"--luby","8","--steps","2048")[0].endswith(" p 7")
     assert run(exchange,"--luby","2","--steps","10")==["budget_exhausted"]
-    assert run(transpose,"--luby","512","--proof")==run(transpose,"--proof")
-    # No restart is charged for deterministic steps along a path.
+    assert run(transpose, "--luby", "512", "--proof")[0] in transposed
+    # A restart with a single draw can still finish deterministic work.
     apply=(examples/"apply.no").read_text()
-    assert run(apply,"--luby","1","--proof")==run(apply,"--proof")
+    applications = callers(apply)
+    assert set(applications) == {"apply = f => f", "apply = f x => f x"}
+    assert run(apply, "--luby", "1", "--proof")[0] in applications
     for seed in range(8):
-        line,=run(exchange,"--luby","32","--seed",str(seed),"--weight","y=3")
-        b,l,r,t=bounded(line)
-        assert run(exchange,"--weight","y=3","--bits",b,"--proof")==[t]
+        opts = ("--luby", "32", "--seed", str(seed), "--weight", "y=3")
+        line, = run(exchange, *opts)
+        b, l, r, text = bounded(line)
+        assert weighted[text][1] == r-l
+        assert run(exchange, *opts, "--proof") == [text]
+        assert run(exchange, "--weight", "y=3", "--bits", b, "--proof") == [text]
     # Acceptance and rejection remove complete intervals, including when
     # the first leaf claims almost the entire address space.
     many="%query all between 1 19 _"

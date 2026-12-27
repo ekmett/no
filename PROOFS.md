@@ -158,7 +158,7 @@ goal=examples/apply.no
 
 ```sh
 "$c" --term-air "$goal" > term.air
-"$c" --proof "$goal" > witness
+"$c" --proof --bits 1 "$goal" > witness
 "$c" --term-witness witness "$goal" | "$prover" prove-term term.air term.stark
 "$prover" verify-term term.air term.stark
 ```
@@ -169,25 +169,27 @@ generate its own `term.air` from those inputs. The STARK establishes existence
 of a term. It does not bind a specific surface spelling or even a specific
 winner. A separate check of a particular term uses `--verify-proof`.
 
-For example, let the [weighted search](RELATIONS.md#weighted-choices-and-restarts)
-choose an argument order for [exchange](examples/exchange.no).
+The [exchange caller](LF.md#addressing-synthesis-choices) has two
+short forms that pass LF replay. The postfix reader needs all three
+leading lambdas. With [weight `y=3`](RELATIONS.md#weighted-choices-and-restarts),
+select the two fully expanded callers explicitly.
 
 ```sh
 s=examples/exchange.no
 "$c" --term-air "$s" > exchange.air
-for seed in 0 5; do
-  "$c" --proof --luby 32 --weight y=3 --seed "$seed" "$s" > "$seed.proof"
-  "$c" --verify-proof "$seed.proof" "$s"
-  "$c" --term-witness "$seed.proof" "$s" |
-    "$prover" prove-term exchange.air "$seed.stark"
-  "$prover" verify-term exchange.air "$seed.stark"
+for bits in 110 1111; do
+  "$c" --proof --bits "$bits" --weight y=3 "$s" > "$bits.proof"
+  "$c" --verify-proof "$bits.proof" "$s"
+  "$c" --term-witness "$bits.proof" "$s" |
+    "$prover" prove-term exchange.air "$bits.stark"
+  "$prover" verify-term exchange.air "$bits.stark"
 done
 ```
 
-Seed 0 gives `f y x` and seed 5 gives `f x y`. Both proofs use the same
-public statement. The seeds, weights, restart limits and failed attempts
-are outside the verifier. A claim about the search order requires a
-separate relation.
+For this source and these weights, `110` gives `f y x` and `1111` gives
+`f x y`. Both proofs use the same public statement. The verifier needs
+neither the weights nor the address. A claim about the search order
+requires a separate relation.
 
 To check the exposed witness directly with Lean, run these commands
 from the checkout. The [theorem](formal/Postfix.lean) is about the

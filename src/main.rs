@@ -138,7 +138,7 @@ fn run() -> Result<(), String> {
         }
         Action::Lf(export, name) => {
             let (mut parser, mut k) = prepared(budget)?;
-            parser.run(&mut k, false)?;
+            discovery::run(&mut parser, &mut k, false, None)?;
             let name = parser.resolved(name)?;
             match export {
                 LfExport::Core => k.core_text(&name)?,
@@ -149,7 +149,7 @@ fn run() -> Result<(), String> {
         }
         Action::Arithmetic(bits, mode) => {
             let (mut parser, mut k) = prepared(DEFAULT_STEPS)?;
-            parser.run(&mut k, false)?;
+            discovery::run(&mut parser, &mut k, false, None)?;
             air::compile(&parser.program, &mut k.pool().clone(), bits, mode, budget)?
         }
         Action::Program { output, jit, depth } => {
@@ -232,29 +232,21 @@ fn program(
         }
         Ok(())
     };
-    if let Output::Decode { walk, .. } = &output {
-        if !queries {
-            let result = discovery::bit_synthesis(
-                parser,
-                &mut kernel,
-                walk,
-                budget,
-                reconstruct,
-                depth.unwrap_or_default(),
-            )?;
-            if let Some(imports) = replay {
-                return publish(imports, &result, None);
-            }
-            print!("{result}");
-            return Ok(());
-        }
-    }
-    discovery::run(
+    if let Some(result) = discovery::entry(
         &mut parser,
         &mut kernel,
+        &output,
+        jit,
         matches!(output, Output::Normal),
         depth,
-    )?;
+        budget,
+    )? {
+        if let Some(imports) = replay {
+            return publish(imports, &result, None);
+        }
+        print!("{result}");
+        return Ok(());
+    }
     for (_, message) in &parser.reports {
         println!("ok {}", message);
     }
@@ -271,15 +263,8 @@ fn program(
         return Ok(());
     }
 
-    let mut library = lf_parse::Parser::prelude(prelude::SOURCE, &mut kernel)?;
-    for clause in &mut library.clauses {
-        clause.line = 0;
-    }
-    program.clauses.append(&mut library.clauses);
     let jit_proof = matches!(output, Output::JitProof);
-    if jit {
-        jit::specialize(&mut program, &mut kernel, jit_proof)?;
-    }
+    prepare_queries(&mut kernel, &mut program, jit, jit_proof)?;
     if jit_proof {
         return Ok(());
     }
@@ -409,6 +394,23 @@ fn program(
     }
     Ok(())
 }
+fn prepare_queries(
+    kernel: &mut lf::Kernel,
+    program: &mut frontend::Program,
+    jit: bool,
+    jit_proof: bool,
+) -> Result<(), String> {
+    let mut library = lf_parse::Parser::prelude(prelude::SOURCE, kernel)?;
+    for clause in &mut library.clauses {
+        clause.line = 0;
+    }
+    program.clauses.append(&mut library.clauses);
+    if jit {
+        jit::specialize(program, kernel, jit_proof)?;
+    }
+    Ok(())
+}
+
 fn main() {
     if let Err(e) = run() {
         eprintln!("no: {}", e);

@@ -1,9 +1,12 @@
 //! Search and editor commands of the full frontend. This module is
 //! absent from the standalone LF verifier.
+use crate::cli::Output;
+use crate::decoder::{Completion, Decoder, Mode, Walk};
 use crate::lf::{Kernel, Node};
-use crate::lf_parse::{Candidates, Discovery, Modules, Parser, Request, Signature};
-use crate::number::Word;
+use crate::lf_parse::{Candidates, Discovery, Modules, Obligation, Parser, Request, Signature};
+use crate::number::{Pool, Word};
 use crate::synth::Depth;
+mod queries;
 
 pub enum Export {
     Linear(Option<String>),
@@ -18,70 +21,314 @@ pub struct HoleEdits {
     pub end: usize,
 }
 
-fn produce(
+// Propose exactly one fill on the caller's address. The following
+// declaration or query sees the remainder of that same address.
+fn fill(
     k: &mut Kernel,
     source: Candidates<'_>,
     request: Request,
     depth: Depth,
-) -> Result<String, String> {
+    d: &mut Decoder,
+    p: &mut Pool,
+) -> Result<Option<String>, String> {
     match request {
-        Request::Synthesize(ty) => {
-            let result = crate::synth::search(k, source, ty, depth)?;
-            Ok(result.text)
-        }
+        Request::Synthesize(ty) => crate::synth::path(k, source, ty, depth, d, p),
         Request::Contrapose(f) => {
             let term = refutation::derive(k, f)?;
-            crate::synth::display(k, term)
+            crate::synth::display(k, term).map(Some)
         }
         Request::Find { body, bound } => {
+            // Try a counterexample as soon as it is found. Its sibling
+            // continues scanning, including when later declarations fail.
             for i in 0..=bound {
                 k.tick()?;
                 let n = k.push(Node::Num(Word::small(i)));
                 let instance = k.subst(body, n)?;
                 let target = k.push(Node::Not(instance));
                 let normal = k.whnf(target)?;
-                if k.decide(normal)? {
-                    let d = k.push(Node::Decide);
-                    let term = k.push(Node::Counter(n, d));
-                    return Ok(k.render(term, 8));
+                if !k.decide(normal)? {
+                    continue;
                 }
+                if i < bound {
+                    match d.uniform(2, p) {
+                        Some(0) => (),
+                        Some(_) => continue,
+                        None => return Ok(None),
+                    }
+                }
+                let proof = k.push(Node::Decide);
+                let term = k.push(Node::Counter(n, proof));
+                return Ok(Some(k.render(term, 8)));
             }
-            Err(format!("unresolved: no counterexample through {}", bound))
+            Ok(None)
         }
+    }
+}
+
+// An editor preview ends at its declaration. All linked holes therefore
+// share a draw, and only the fully checked edit can end the search.
+fn preview<T>(
+    k: &mut Kernel,
+    mut path: impl FnMut(&mut Kernel, &mut Decoder, &mut Pool) -> Result<Option<T>, String>,
+) -> Result<Option<T>, String> {
+    let mut solution = None;
+    let mut failure = None;
+    crate::decoder::explore(
+        &Walk::ordinary(),
+        &mut Pool::new(),
+        k.remaining_steps(),
+        false,
+        None,
+        |d, p, left| {
+            let start = *left;
+            let mut proposal = None;
+            let result = k.trial(left, |k| {
+                match path(k, d, p) {
+                    Ok(Some(value)) => {
+                        proposal = Some(value);
+                        return Ok("solved\n".to_string());
+                    }
+                    Ok(None) => (),
+                    Err(error) => {
+                        failure.get_or_insert(error);
+                    }
+                }
+                Ok("no_answer\n".to_string())
+            });
+            k.charge(start - *left);
+            k.check_budget()?;
+            solution = proposal;
+            result
+        },
+    )?;
+    match (solution, failure) {
+        (None, Some(error)) => Err(error),
+        (solution, _) => Ok(solution),
     }
 }
 
 pub fn parser(src: &str) -> Result<Parser, String> {
     Ok(Parser::new(src)?.with_discovery(Discovery {
-        produce: |k, source, request| produce(k, source, request, Depth::default()),
+        produce: |k, source, request| {
+            preview(k, |k, d, p| {
+                fill(k, source, request, Depth::default(), d, p)
+            })?
+            .ok_or_else(|| "unresolved: no inhabitant found within the synthesis bound".into())
+        },
         lower: crate::jit::lower,
     }))
 }
 
-// Track actual requests. A comment, a literate paragraph or an unrelated
-// proof obligation cannot make a synthesis-only option applicable.
+// Static consumers inspect the checked signature. Queries must lower
+// successfully, but their answers are outside this operation.
 pub fn run(
     input: &mut Parser,
     k: &mut Kernel,
     verbose: bool,
     depth: Option<Depth>,
 ) -> Result<(), String> {
-    let Some(depth) = depth else {
-        return input.run(k, verbose);
+    let budget = k.remaining_steps();
+    discover(input, k, None, false, verbose, depth, budget)?;
+    Ok(())
+}
+
+pub fn entry(
+    input: &mut Parser,
+    k: &mut Kernel,
+    output: &Output,
+    jit: bool,
+    verbose: bool,
+    depth: Option<Depth>,
+    budget: usize,
+) -> Result<Option<String>, String> {
+    if matches!(output, Output::Anf | Output::JitProof) {
+        run(input, k, verbose, depth)?;
+        return Ok(None);
+    }
+    discover(input, k, Some(output), jit, verbose, depth, budget)
+}
+
+// One address spans every obligation. A failed declaration, dependent
+// request or requested query rejects only the interval read so far.
+fn discover(
+    input: &mut Parser,
+    k: &mut Kernel,
+    answers_for: Option<&Output>,
+    jit: bool,
+    verbose: bool,
+    depth: Option<Depth>,
+    budget: usize,
+) -> Result<Option<String>, String> {
+    let output = answers_for.unwrap_or(&Output::Normal);
+    let (walk, proof) = match output {
+        Output::Decode { walk, proof } => (walk, proof.is_some()),
+        _ => (
+            &Walk::ordinary(),
+            matches!(output, Output::Proof(_) | Output::Certify(_)),
+        ),
     };
+    let ordinary = matches!(walk.mode, Mode::Ordinary);
+    let queries = input.has_queries();
+    let all = answers_for.is_some() && !proof && input.has_all_queries();
+    let Some(mut request) = input.synthesis(k, verbose)? else {
+        if depth.is_some() {
+            return Err("--synth-depth requires a %synth request".into());
+        }
+        if !ordinary && !queries {
+            return Err("bit search expects one query or a %synth request".into());
+        }
+        return Ok(None);
+    };
+    if matches!(walk.mode, Mode::Answers) {
+        return Err("--draw-answers requires a typed scalar query without synthesis".into());
+    }
+    let budget = if ordinary {
+        request.remaining().min(budget)
+    } else {
+        budget
+    };
+    let mut verifier = if let Output::Certify(path) = output {
+        let source = Modules::read_source(path)?;
+        Some(Verifier::new(
+            &Modules::load(path, &source)?,
+            &source,
+            budget,
+        )?)
+    } else {
+        None
+    };
+    let header = format!("{} = ", request.name());
+    let tail = request.has_tail();
+    let mut rejected = None;
+    let mut accepted = false;
     let mut requested = false;
-    input.run_with(
-        k,
-        verbose,
-        Some(&mut |k, source, request| {
-            requested |= matches!(request, Request::Synthesize(_));
-            produce(k, source, request, depth)
-        }),
+    let mut answers = None;
+    let mut queried = false;
+    let mut supplied = false;
+    let mut incomplete = false;
+    let (result, completion) = crate::decoder::explore(
+        walk,
+        &mut Pool::new(),
+        budget,
+        all || !proof && matches!(walk.mode, Mode::Tree(_)),
+        (proof || ordinary && !all).then_some(header.as_str()),
+        |d, p, left| {
+            d.combined = true;
+            let mut reply = None;
+            let attempt = request.follow(left, ordinary && !all, |k, goal| match goal {
+                Obligation::Fill(source, request) => {
+                    requested |= matches!(request, Request::Synthesize(_));
+                    let proposal = fill(k, source, request, depth.unwrap_or_default(), d, p)?;
+                    supplied |= proposal.is_some();
+                    Ok(proposal)
+                }
+                Obligation::Queries(program, objects) => {
+                    if answers_for.is_none() {
+                        return Ok(Some(String::new()));
+                    }
+                    crate::prepare_queries(k, program, jit, false)?;
+                    queried = true;
+                    let result = queries::path(k, program, objects, d, p, output)?;
+                    if let (Some(checker), Some(claims)) = (&mut verifier, &result) {
+                        let start = k.remaining_steps();
+                        let mut left = start;
+                        let checked = checker.check(claims, &mut left);
+                        k.charge(start - left);
+                        checked?;
+                    }
+                    if ordinary && !matches!(output, Output::Proof(_)) {
+                        reply = result.clone();
+                    }
+                    Ok(result)
+                }
+            });
+            if *left == 0 {
+                return Ok("budget_exhausted\n".into());
+            }
+            if attempt.is_err() {
+                request.check_budget()?;
+            }
+            match attempt {
+                Ok(Some(text)) => {
+                    accepted = true;
+                    if let Some(reply) = reply {
+                        answers.get_or_insert_with(String::new).push_str(&reply);
+                    }
+                    Ok(text)
+                }
+                _ if d.pending != 0 => Ok("no_answer\n".into()),
+                _ if d.incomplete => {
+                    incomplete = true;
+                    Ok(if ordinary {
+                        "no_answer\n"
+                    } else {
+                        "unresolved\n"
+                    }
+                    .into())
+                }
+                Err(reason) => {
+                    let first = rejected.get_or_insert(reason);
+                    if matches!(walk.mode, Mode::Address(_)) {
+                        return Ok(format!("rejected: {first}\n"));
+                    }
+                    Ok("no_answer\n".into())
+                }
+                Ok(None) => Ok("no_answer\n".into()),
+            }
+        },
     )?;
-    if !requested {
+    if !accepted {
+        if completion == Completion::Cutoff {
+            if ordinary {
+                return Err("LF step budget exhausted".into());
+            }
+            if proof {
+                return Err(result.trim().into());
+            }
+        } else if ordinary {
+            if !incomplete {
+                if let Some(reason) = rejected {
+                    return Err(reason);
+                }
+            }
+            if queried && proof {
+                return Err("unresolved: no ground certificate found".into());
+            }
+            return Err(format!(
+                "unresolved: no inhabitant found within the synthesis bound for {}",
+                request.name()
+            ));
+        } else if completion == Completion::Empty && (tail && !supplied || rejected.is_some()) {
+            return Err(rejected.unwrap_or_else(|| {
+                format!(
+                    "no candidate reached the declarations after {}",
+                    request.name()
+                )
+            }));
+        } else if matches!(walk.mode, Mode::Address(_)) && rejected.is_some() || proof {
+            return Err(result.trim().into());
+        }
+    }
+    if depth.is_some() && !requested && (ordinary || accepted) {
         return Err("--synth-depth requires a %synth request".into());
     }
-    Ok(())
+    if !queries && answers_for.is_none() {
+        request.project()?;
+    }
+    if ordinary && all && (completion == Completion::Cutoff || incomplete) {
+        answers
+            .get_or_insert_with(String::new)
+            .push_str(if completion == Completion::Cutoff {
+                "budget_exhausted\n"
+            } else {
+                "unresolved\n"
+            });
+    }
+    Ok(if ordinary && !matches!(output, Output::Proof(_)) {
+        answers
+    } else {
+        Some(result)
+    })
 }
 
 pub fn suggestions(
@@ -118,13 +365,14 @@ fn suggest(
     };
     let markers = &input.markers;
     let path = |k: &mut Kernel,
-                mut address: Option<(&mut crate::decoder::Decoder, &mut crate::number::Pool)>|
+                d: &mut crate::decoder::Decoder,
+                p: &mut Pool|
      -> Result<Option<HoleEdits>, String> {
         let mut slots: Vec<_> = markers.iter().map(|&(_, m)| (m, None)).collect();
         let mut terms = Vec::new();
         for (i, &(token, m)) in markers.iter().enumerate() {
             let goal = crate::elab::inspect(k, &input, m, &slots)?;
-            let draw = address.as_mut().map(|(d, p)| (&mut **d, &mut **p));
+            let draw = (&mut *d, &mut *p);
             let Some(solution) =
                 crate::synth::fill(k, input.candidates, goal, draw, i + 1 < markers.len())?
             else {
@@ -139,51 +387,7 @@ fn suggest(
             end: input.end,
         }))
     };
-    if markers.len() == 1 {
-        return path(k, None);
-    }
-    // Try the first path without spending bits on permutations of
-    // independent holes. Decode alternatives if a later goal fails.
-    if let Ok(Some(result)) = path(k, None) {
-        return Ok(Some(result));
-    }
-    let mode = crate::decoder::Walk {
-        mode: crate::decoder::Mode::Tree(8),
-        finite: true,
-        weights: Default::default(),
-        seed: 0,
-        adaptive: false,
-        mutate: false,
-        log: false,
-        cold: false,
-    };
-    let mut solution = None;
-    let mut pool = crate::number::Pool::new();
-    crate::decoder::explore(&mode, &mut pool, 1_000_000, false, None, |d, p, left| {
-        k.trial(left, |k| {
-            // A failed type or usage constraint closes this assignment
-            // only. The decoder retries earlier choices on a new path.
-            if let Ok(Some(result)) = path(k, Some((d, p))) {
-                solution = Some(result);
-                Ok("solved\n".to_string())
-            } else {
-                Ok("no_answer\n".to_string())
-            }
-        })
-    })?;
-    Ok(solution)
-}
-
-pub fn bit_synthesis(
-    input: Parser,
-    k: &mut Kernel,
-    mode: &crate::decoder::Walk,
-    budget: usize,
-    proof: bool,
-    depth: Depth,
-) -> Result<String, String> {
-    let request = input.synthesis(k)?;
-    crate::synth::walk(k, &request, mode, budget, proof, depth)
+    preview(k, path)
 }
 
 pub fn short_problem(input: &mut Parser, k: &mut Kernel, mode: Export) -> Result<String, String> {
@@ -228,19 +432,48 @@ pub fn short_problem(input: &mut Parser, k: &mut Kernel, mode: Export) -> Result
     }
 }
 
+// A mixed entry can generate several candidate claims. Only their text
+// enters this separate signature. Failed checks spend the walk's fuel.
+struct Verifier {
+    kernel: Kernel,
+    scope: crate::lf_parse::Scope,
+}
+
+impl Verifier {
+    fn new(modules: &Modules, signature: &str, fuel: usize) -> Result<Self, String> {
+        let mut kernel = Kernel::new(fuel);
+        let mut source = parser(signature)?;
+        modules.prepare(&mut source, &mut kernel)?;
+        run(&mut source, &mut kernel, false, None)?;
+        Ok(Self {
+            kernel,
+            scope: source.scope,
+        })
+    }
+
+    fn check(&mut self, claims: &str, left: &mut usize) -> Result<(), String> {
+        let mut proof = Parser::new(claims)?;
+        proof.scope = self.scope.clone();
+        self.kernel.trial(left, |k| {
+            proof.run(k, false)?;
+            Ok(String::new())
+        })?;
+        if *left == 0 {
+            return Err("LF step budget exhausted".into());
+        }
+        Ok(())
+    }
+}
+
 pub fn certify(
     modules: &crate::lf_parse::Modules,
     signature: &str,
     claims: &str,
     fuel: usize,
 ) -> Result<(), String> {
-    let mut kernel = Kernel::new(fuel);
-    let mut source = parser(signature)?;
-    modules.prepare(&mut source, &mut kernel)?;
-    source.run(&mut kernel, false)?;
-    let mut proof = parser(claims)?;
-    proof.scope = std::mem::take(&mut source.scope);
-    proof.run(&mut kernel, false)
+    let mut verifier = Verifier::new(modules, signature, fuel)?;
+    let mut left = verifier.kernel.remaining_steps();
+    verifier.check(claims, &mut left)
 }
 
 // Structural refutation is only a proposal. The checker validates it

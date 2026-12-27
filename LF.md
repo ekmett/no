@@ -1218,9 +1218,9 @@ The fold consumes the matrix and the base case consumes the width.
 [Hypothetical search](examples/hypothetical.no) demonstrates a separate
 backward-chaining step. It matches the conclusion of a candidate against
 the goal and infers implicit parameters before exposing its premises.
-Each linear premise passes its residual to the next. If a later premise
-fails, search retries earlier premises with a different residual. For
-nondependent arrows the continuation depends only on what remains.
+Each linear premise passes its residual to the next. A later premise can
+force search to revisit an earlier choice. Two proofs that leave the
+same inputs available can still behave differently in a later equation.
 Unrestricted premises can use unrestricted assumptions. Additive
 alternatives start with identical contexts and must agree on the residual.
 The checker validates the assembled term again.
@@ -1235,8 +1235,8 @@ telescope costs steps, so the minimum `--steps` budget can change.
 
 ### Retrying linear premises
 
-When a retry finds a different set of unused inputs, ordinary search
-can check whether the remaining arguments could consume them all.
+After selecting a linear rule, ordinary search can check whether its
+remaining arguments could consume all the unused inputs.
 In [the ledger](examples/ledger.lno), ordinary search cannot
 use four natural amounts and four adjustments in just three integer
 arguments. Each short call can
@@ -1245,9 +1245,10 @@ apply one adjustment to one amount and widen its result to an integer.
 The check applies to independent linear premises of an outer rule.
 It forgets indices and lets each argument use a function and an input
 independently. This admits extra combinations, so a failed matching
-rules out the branch. A successful matching leaves the actual choices
-to the usual search and checker. Uncertain cases, including relevant
-hidden arguments or further nested linear calls, keep the usual search.
+rules out the branch. Ordinary search can also use this check to
+prefer an argument that leaves a possible use for the remaining
+inputs. A preference changes which branch search tries first.
+It preserves the other alternatives and their address intervals.
 
 The check spends `--steps` and can change the minimum budget in either
 direction. Its own allowance comes from work already spent on ordinary
@@ -1266,12 +1267,10 @@ through independent graph verification.
 Applying a backward rule costs one level along each path through its
 premises. Introducing a lambda or pair costs no levels.
 
-Ordinary search first tries [LF resolution](#shared-unknowns-in-higher-order-judgments)
-for eligible goals. That procedure has its own depth policy.
-Backward search starts at the smaller of `N` and 4. If a pass fails
-and deeper rules may apply, it tries one more level at a time up to
-`N`. All passes share the same work budget. Even at zero, ordinary
-search can try short applications and the indexed eliminator.
+Ordinary and [addressed search](#addressing-synthesis-choices) use the
+same depth bound. Even at zero, search can try a head applied to up to
+two atomic arguments. The [shared substitution search](#shared-unknowns-in-higher-order-judgments)
+for eligible higher-order judgments has its own reconstruction limit.
 
 To reach `slot 6` from `slot 0`, apply `next` six times.
 
@@ -1285,15 +1284,13 @@ next : {0 n : nat}. slot n -o slot (add n 1)
 NO
 no --synth-depth 5 --proof "$d/route.no"
 no --synth-depth 5 --bits - "$d/route.no"
-no --synth-depth 6 --bit-depth 0 --proof-graph "$d/route.no" > "$d/route.dag"
+no --synth-depth 5 --bit-depth 0 --proof-graph "$d/route.no" > "$d/route.dag"
 no-check --verify-proof "$d/route.dag" "$d/route.no"
 ```
 
-The default search reports `unresolved`. At depth 5 ordinary search
-finishes with the short application `next start`. [Addressed search](#addressing-synthesis-choices)
-uses a fixed depth and must select all six calls. Here `--bits -`
-therefore reports `unresolved`. Depth 6 suffices even with
-`--bit-depth 0` because every choice is forced.
+The default search reports `unresolved`. At depth 5 both searches can
+finish with the short application `next start`. Every choice is forced,
+so `--bits -` needs no further bits and `--bit-depth 0` suffices.
 
 `--bit-depth` bounds address length. `--steps` limits work. Raising
 either leaves the backward depth unchanged. Keep the same synthesis
@@ -1354,22 +1351,27 @@ interprets the printed suggestion on 64 shapes.
 
 ### Shared unknowns in higher-order judgments
 
-For a family with higher-order parameters or premises, ordinary
-`%synth` first tries [LF resolution](src/relational.rs). Direct single typed
-queries also try it before first-order relation search.
-The premises share the unknowns in a constructor instance. Only after
-a branch has filled the unknowns does the checker validate the whole
-term and its linear usage. A failed candidate restores the previous
-substitution and tries another alternative. Search uses an explicit stack
-and deepens only after cutting off a matching rule or binder. The depth
-allowance doubles up to the LF reconstruction limit. All passes share the
-step budget. A successful derivation can use many heads at the same depth.
+For a family with higher-order parameters or premises, `%synth` can use
+[LF resolution](src/relational.rs). The premises share the unknowns in
+a constructor instance. After filling them, the checker validates the
+whole term and its linear usage. A failed branch restores the previous
+substitution. On a synthesis path the resolver can work up to the LF
+reconstruction limit. Its choices contribute to the same address and
+its work counts against the same step budget.
 
-At the first depth cutoff, search can keep the work so far if every
-choice was forced. It checks pending alternatives for rigid mismatches
-and charges those inspections to the same budget. If another rule
-might apply, it still gets its turn at the current depth before search
-tries a deeper proof.
+In a file without synthesis, ordinary search can try LF resolution
+before first-order search for a single-answer typed query. It can
+deepen after cutting off a matching rule or binder, doubling the
+depth allowance up to the reconstruction limit. At the first cutoff,
+it can keep the work so far if every choice was forced.
+It checks pending alternatives for rigid mismatches and charges these
+inspections to the same budget. If another rule might
+apply, it gets its turn before search tries a deeper proof.
+
+In a query-only file, `%query all` uses the first-order projection.
+It can report `unresolved` when a higher-order rule remains possible.
+On a path with synthesis, a typed query can use LF resolution even
+under `%query all`. Each successful path supplies one derivation.
 
 For a higher-order answer, `--witness` prints the answer and its checked
 `%check` derivation. The checker can reject an answer or exhaust its own
@@ -1475,73 +1477,140 @@ saturated applications and can miss a partial application.
 
 ## Addressing synthesis choices
 
-A file with one `%synth` and no queries can also use the
-[arithmetic decoder](RELATIONS.md#arithmetic-decoding-of-search-paths).
-The default strategy remains depth first. Try the following commands.
+In a file with synthesis requests, one path supplies all the requested
+bindings and answers the queries. A term can have the right type and
+still fail a later equation or leave a query with no answer. Ordinary
+and addressed search use the same tree of choices.
+
+Ordinary search can revisit any earlier choice. It starts each attempt
+at the shortest available bit prefix, breaking ties from the left.
+Once that prefix runs out, [linear resource checks](#retrying-linear-premises)
+can guide the next choice within the remaining interval. For single-answer
+requests, search stops at the first complete success.
+The [arithmetic decoder](RELATIONS.md#arithmetic-decoding-of-search-paths)
+lets you select a path or explore alternatives.
 
 ```sh
 no --bits - examples/exchange.no
-no --bit-depth 1 examples/exchange.no
-no --proof --bits 1 examples/exchange.no
+no --bit-depth 3 examples/exchange.no
+no --proof --bits 111 examples/exchange.no
 ```
 
-The first asks for a bit. The second lists both orders.
+The first command asks for a bit. The second finds four derivations,
+shown here in address order.
 
 ```
-1 [0b0.1, 0b1) exchange = f x y => f x y
-0 [0b0, 0b0.1) exchange = f x y => f y x
+0 [0b0, 0b0.1) exchange = f => f
+10 [0b0.1, 0b0.11) exchange = f x => f x
+110 [0b0.11, 0b0.111) exchange = f x y => f y x
+111 [0b0.111, 0b1) exchange = f x y => f x y
 ```
 
-The third exports the assignment at bit `1` for independent LF replay.
-With `--bit-depth`, proof mode returns the first checked assignment.
-Ordinary interval output lists all reached successes. A failed premise
-closes that path. For a [nondefault synthesis depth](#choosing-a-synthesis-depth),
-a detected cutoff can give `unresolved` where the default reports
-`no_answer`. Neither result rules out a proof.
+The caller can return `f`, supply one argument, or supply both.
+The first two terms and the last differ only in how far they expand
+the function with lambdas (eta expansion). The third swaps the inputs.
+The last command exports the fully expanded caller at `111` for LF replay.
 
-Declarations after `%synth` can constrain the choice. For example,
+Each step with alternatives subdivides the current interval. Forced
+steps take no bits. A rule is chosen before its premises, and each
+linear argument passes its unused inputs to the next argument.
 
-```
+### Two bindings and a query
+
+Here the first binding determines the type of the second through
+`alias`. Either `x` or `y` works locally. Each of `p x` and `p y` has two proofs.
+Only `y` with `uy` lets the final query succeed. Even then there are
+two ways to prove the same answer.
+
+```sh
+d=$(mktemp -d)
+cat > "$d/query.no" <<'NO'
 %use foundation
 a : type
 x : a
 y : a
-%synth pick : a
-alias : a = pick
-needs : eq a alias x = refl a x
+p : a -> type
+px : p x
+ux : p x
+py : p y
+uy : p y
+%synth first : a
+alias : a = first
+%synth second : p alias
+q : (0 u : a) -> p u -> type
+left : q y uy
+right : q y uy
+%query q alias second
+NO
+no --proof "$d/query.no"
+no --bit-depth 3 "$d/query.no"
+no --draw --proof-graph "$d/query.no" > "$d/query.dag"
+no-check --verify-proof "$d/query.dag" "$d/query.no"
 ```
 
-Here `--bit-depth 1` keeps only `0 [0b0, 0b0.1) pick = x`. The declarations
-before `%synth` determine the candidates and their addresses. For each
-candidate, the checker binds the proposed assignment and checks the
-remaining declarations in order, including unused ones. These checks
-take no address bits. Failed attempts spend steps from the same walk
-budget and leave no declarations behind.
+For this source, `--bit-depth 3` reaches these two derivations. Their
+display order can vary.
 
-With `--bits 1`, the checker reports the rejected address and the type
-mismatch in `needs`. An address that fails before producing a candidate
-can still give `no_answer`. With `--draw` or `--bit-depth`, search continues
-past a rejection. If the walk runs out of paths without a success, it
-reports the first rejection or, if there were no candidates, that it
-never reached the later declarations. A resource cutoff still reports
-the cutoff. Both `--proof` and `--proof-graph` check the selected answer
-against the whole source. Without an address or walk option, ordinary
-synthesis commits to a candidate at its declared type and a later
-declaration can fail.
+```
+110 [0b0.11, 0b0.111) first = y
+second = uy
+q alias second
+111 [0b0.111, 0b1) first = y
+second = uy
+q alias second
+```
 
-The interpreter introduces products and selects among matching atoms,
-backward rules, indexed eliminators and additive introduction. It commits
-to a rule before solving its premises. Linear arguments pass their residuals
-to subsequent arguments. A single forced choice takes no bits. The indexed
-eliminator uses shortest applications up to two arguments and decodes ties.
-As with queries, the scheduler restarts from prefixes, increasing the step
-allowance when a probe times out. Changing the declaration order or search
-strategy may change addresses. Certificates contain ordinary No terms.
+The interval on the first line covers the whole derivation. Try
+`no --bits 11 "$d/query.no"`. Both bindings are fixed, but the query
+still needs a choice. Compare the proofs at the two addresses.
 
-Earlier builds could omit a valid indexed-eliminator premise when a
-natural number widened to an integer or the expected type was `void`.
-If the restored choice changes a shortest application or adds a tie,
-redraw the affected addresses. Existing proof terms still replay.
+```sh
+no --bits 110 --proof "$d/query.no"
+no --bits 111 --proof "$d/query.no"
+```
+
+Each prints `first = y` and `second = uy`. The final `%check` uses
+`left` in one proof and `right` in the other. With no output option,
+`no "$d/query.no"` prints the query answer alone. Both `--proof` and
+`--proof-graph` export one complete derivation without intervals.
+The independent checker verifies three LF obligations in the graph.
+Proof output requires a single answer per query. Graph output also
+requires typed queries. Diagnostics such as `--anf` show the query
+plan without searching for answers.
+
+### Following a path
+
+Each `%synth` can use the declarations available at that point. The
+checker installs each proposed binding, checks intervening declarations
+including unused ones, then continues to the next request. `%find`
+and `%contra` also belong to the path. Queries use the completed
+signature. A failed attempt leaves no bindings behind. All attempts,
+including later checks and query work, share the walk's `--steps` budget.
+
+`--bits` follows only the supplied address. A failed premise can give
+`no_answer`, a missing decision gives `need_bit`, and a rejected LF
+declaration can report the address and the checking error. A detected
+depth cutoff can give `unresolved`. None of these rules out a proof at
+another address or depth.
+
+`--draw` samples paths until one succeeds or the search stops.
+`--bit-depth` lists the successes it reaches within the address bound.
+With `%query all`, `--draw` continues after each success. Distinct
+derivations keep separate intervals even when they print the same
+query answer. [`--draw-answers`](RELATIONS.md#drawing-distinct-scalar-answers)
+requires one direct typed scalar query without synthesis.
+
+### Repeating an address
+
+To follow a printed draw, use `--range --bits` with the same weights.
+An address that once ended at a successful choice can become a prefix.
+For example, adding another request can split the interval of the first
+binding. Search also considers short applications at the depth boundary
+and can choose among indexed eliminator premises of different lengths.
+These alternatives can subdivide earlier terminal intervals even for
+unchanged sources. If replaying an address asks for another bit, inspect
+the new choices. To keep a particular proof across changes to the search
+strategy or declaration order, save its checked text or graph.
 
 A hidden type or index can depend on an operand alone. For example,
 `read : {0 a : type}. token a -o nat` learns `a` from a supplied token.
@@ -1556,8 +1625,9 @@ projection count once. Checking pairs can take quadratic work in the
 number of available atoms and uses the LF step budget.
 
 Use [weighted draws and Luby restarts](RELATIONS.md#weighted-choices-and-restarts)
-to change the search distribution. For example, `--weight y=3` gives
-the first order in `exchange` three quarters of the interval.
+to change the search distribution. In `exchange`, `--weight y=3` gives
+`f y x` three quarters of the interval for the fully expanded callers.
+The two shorter callers keep their original intervals.
 
 ## Refutations
 
@@ -1599,9 +1669,17 @@ The checker instantiates the body at 10 and checks negative evidence for
 `lt 10 10`. The witness field inherits the product's quantity. `decide`
 checks closed `lt` and `ne` comparisons, their conjunctions and their refutations
 over exact naturals and integers.
-`%find` tries natural literals from zero through an inclusive machine-sized
-bound, then submits a successful candidate to the checker. Exhaustion is
-unresolved and never counts as evidence. The [Lean search proof](formal/Find.lean)
+`%find` scans natural literals in increasing order from zero through the
+inclusive machine-sized bound. At each counterexample below the bound,
+one branch uses it and the other continues the scan. If the candidate
+fails a later requirement, search can still try the rest. A counterexample
+at the bound needs no choice.
+
+In [the example](examples/refute.no), ordinary search accepts the first
+counterexample, 10. Try `no --bits 0 examples/refute.no` to select it or
+`no --bits 10 examples/refute.no` to continue once and select 11.
+If the scan finds no counterexample, the goal remains unresolved.
+The [Lean search proof](formal/Find.lean)
 distinguishes the least counterexample found by the producer from the
 single false instance required for replay. Its [indexed fragment](formal/README.md#natural-quantification)
 keeps type-level occurrences separate from live uses of a natural.
@@ -2150,7 +2228,7 @@ before writing any output. The replay allowance covers the whole file.
 `--proof` continues to produce text. A large derivation can fit the
 replay budget in graph form even when its expanded text exceeds it.
 
-The decoder accepts either proof format for one completed answer.
+The decoder accepts either proof format for one completed derivation.
 For example, the [signed square](examples/signed-square.no) has two
 roots for each displayed value.
 
@@ -2664,7 +2742,10 @@ to their own limits.
 In [exchange](examples/exchange.no), the caller receives a function
 `f` and two arguments `x` and `y`. Each of the three inputs must be
 used once. The ordinary application plan permits both `f x y` and
-`f y x`. Keep that single plan and inspect the source solver's choice.
+`f y x`. The plan expects three leading lambdas. Use the
+[fully expanded callers](#addressing-synthesis-choices) at `110` and
+`111` when supplying graphs. The shorter callers pass LF replay but
+fall outside this plan.
 
 ```sh
 d=$(mktemp -d)
@@ -2674,17 +2755,17 @@ s=examples/exchange.no
 "$lean" --spine-values "$s" > "$d/chosen"
 "$lean" --spine-proof "$d/chosen" "$s"
 "$lean" --link-spine "$s" "$d/plan" "$d/chosen"
-for bit in 0 1; do
-  target/release/no --proof-graph --bits "$bit" "$s" > "$d/g$bit"
-  "$lean" --spine-values "$d/g$bit" "$s" > "$d/v$bit"
-  "$lean" --spine-proof "$d/v$bit" "$s"
-  "$lean" --link-spine "$s" "$d/plan" "$d/v$bit" "$d/g$bit"
+for bits in 110 111; do
+  target/release/no --proof-graph --bits "$bits" "$s" > "$d/g$bits"
+  "$lean" --spine-values "$d/g$bits" "$s" > "$d/v$bits"
+  "$lean" --spine-proof "$d/v$bits" "$s"
+  "$lean" --link-spine "$s" "$d/plan" "$d/v$bits" "$d/g$bits"
 done
 ```
 
 The two supplied graphs give `X0 X2 X1` and `X0 X1 X2` under the
 same three lambdas. Both records link to the plan. Try replacing
-`"$d/g0"` with `"$d/g1"` when linking `"$d/v0"`. That link fails
+`"$d/g110"` with `"$d/g111"` when linking `"$d/v110"`. That link fails
 because the graph fixes the exact argument order.
 
 The [rule-tree planner](formal/README.md#linear-inputs-in-rule-trees)

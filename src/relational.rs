@@ -1,10 +1,12 @@
 //! Bounded LF resolution for indexed judgments with higher-order rules.
 //! Premises share the same elaborator. Only the finished object is trusted,
 //! after fresh elaboration and a kernel check of its type and usage.
+use crate::decoder::Decoder;
 use crate::elab::{elaborate, matching, Matcher};
 use crate::frontend::{Program, Query, Term};
 use crate::lf::{Binder, Id, Kernel, Node::*, TYPE};
 use crate::lf_parse::Candidates;
+use crate::number::Pool;
 use crate::synth::Suggestion;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -430,6 +432,9 @@ enum Probe {
 // Index the visible declaration prefix once per search, in source order.
 // These IDs belong to the checked signature, never a mutable trial.
 struct Heads<'a> {
+    // The query's first-order route already owns these direct facts.
+    // They remain available as premises of higher-order derivations.
+    projected_facts: HashSet<Id>,
     source: Candidates<'a>,
     uncertain: bool,
     rest: std::slice::Iter<'a, Id>,
@@ -592,14 +597,73 @@ fn clashes(
     Ok(false)
 }
 
+// A decoded trial has a single substitution trail. Alternatives belong to
+// the outer decoder, so no local retry can consume a sibling's interval.
+fn select_clause(
+    goal: &mut Goal,
+    k: &mut Kernel,
+    heads: &mut Heads<'_>,
+    decoder: &mut Decoder,
+    pool: &mut Pool,
+) -> Result<Option<Candidate>, String> {
+    let mut choices = Vec::new();
+    while let Some(candidate) = goal.candidate(k, heads)? {
+        if goal.depth == 1
+            && matches!(candidate, Candidate::Object(id) if heads.projected_facts.contains(&id))
+        {
+            continue;
+        }
+        choices.push(candidate);
+    }
+    if choices.is_empty() {
+        return Ok(None);
+    }
+    let selected = decoder.select(choices.len(), pool, |i, _| match choices[i] {
+        Candidate::Local(j, _) => format!("hyp{}", goal.locals.len() - 1 - j),
+        Candidate::Object(id) => k.spelling(id).unwrap().to_string(),
+    });
+    Ok(selected.map(|i| choices.swap_remove(i)))
+}
+
 fn resolve<T>(
     m: &mut Matcher<'_>,
     heads: &mut Heads<'_>,
     original: Id,
     search: &mut Frontier,
+    address: Option<(&mut Decoder, &mut Pool)>,
     accept: &mut Accept<'_, T>,
 ) -> Result<Option<T>, String> {
-    let mut todo = vec![Work::Goal(original, Default::default(), 1)];
+    let source = heads.source;
+    drive(
+        m,
+        heads,
+        vec![Work::Goal(original, Default::default(), 1)],
+        search,
+        address,
+        |m, raw, search| {
+            match complete(m, source, original, raw) {
+                Ok(Some((claim, term))) => {
+                    if let Some(answer) = accept(m.kernel(), claim, term)? {
+                        return Ok(Some(answer));
+                    }
+                    search.unresolved = true;
+                }
+                Ok(None) => (),
+                Err(_) => search.unresolved = true,
+            }
+            Ok(None)
+        },
+    )
+}
+
+fn drive<T>(
+    m: &mut Matcher<'_>,
+    heads: &mut Heads<'_>,
+    mut todo: Vec<Work>,
+    search: &mut Frontier,
+    mut address: Option<(&mut Decoder, &mut Pool)>,
+    mut accept: impl FnMut(&mut Matcher<'_>, Id, &mut Frontier) -> Result<Option<T>, String>,
+) -> Result<Option<T>, String> {
     let mut stack = Vec::<Id>::new();
     let mut choices = Vec::new();
     loop {
@@ -654,8 +718,12 @@ fn resolve<T>(
                 Work::Select(mut goal) => {
                     let d = goal.locals.len();
                     let mut chosen = false;
-                    while let Some(candidate) = goal.candidate(m.kernel(), heads)? {
-                        let retry = goal.retry(m.kernel(), heads, todo.len() + stack.len())?;
+                    while let Some(candidate) = match &mut address {
+                        Some((d, p)) => select_clause(&mut goal, m.kernel(), heads, d, p)?,
+                        None => goal.candidate(m.kernel(), heads)?,
+                    } {
+                        let retry = address.is_none()
+                            && goal.retry(m.kernel(), heads, todo.len() + stack.len())?;
                         if retry {
                             m.save()?;
                         }
@@ -715,17 +783,8 @@ fn resolve<T>(
                 let [raw] = stack.as_slice() else {
                     return Err("missing LF search result".into());
                 };
-                match complete(m, heads.source, original, *raw) {
-                    Ok(Some((claim, term))) => {
-                        // A finished proof still has to replay against the source.
-                        // Propagate checker errors, including its independent limit.
-                        if let Some(answer) = accept(m.kernel(), claim, term)? {
-                            return Ok(Some(answer));
-                        }
-                        search.unresolved = true;
-                    }
-                    Ok(None) => (),
-                    Err(_) => search.unresolved = true,
+                if let Some(answer) = accept(m, *raw, search)? {
+                    return Ok(Some(answer));
                 }
             }
         }
@@ -764,6 +823,36 @@ fn complete(
     Ok(Some((claim, Suggestion { term, text })))
 }
 
+// Decode a single path up to the reconstruction limit. A local doubling
+// pass would repeat the same choices and consume the address twice.
+fn path_family<T>(
+    m: &mut Matcher<'_>,
+    source: Candidates<'_>,
+    goal: Id,
+    projected_facts: HashSet<Id>,
+    d: &mut Decoder,
+    pool: &mut Pool,
+    mut accept: impl FnMut(&mut Kernel, Id, Suggestion) -> Result<Option<T>, String>,
+) -> Result<Option<T>, String> {
+    let mut heads = Heads {
+        projected_facts,
+        uncertain: false,
+        source,
+        rest: source.objects.iter(),
+        families: HashMap::new(),
+    };
+    let mut pass = Frontier {
+        depth: crate::lf::MAX_CHECK_DEPTH,
+        ..Frontier::default()
+    };
+    let found =
+        m.attempt(|m| resolve(m, &mut heads, goal, &mut pass, Some((d, pool)), &mut accept))?;
+    if found.is_none() && d.pending == 0 && (pass.unresolved || pass.truncated || heads.uncertain) {
+        d.unresolved();
+    }
+    Ok(found)
+}
+
 fn solve_family<T>(
     m: &mut Matcher<'_>,
     source: Candidates<'_>,
@@ -772,6 +861,7 @@ fn solve_family<T>(
     mut accept: impl FnMut(&mut Kernel, Id, Suggestion) -> Result<Option<T>, String>,
 ) -> Result<Option<T>, String> {
     let mut heads = Heads {
+        projected_facts: HashSet::new(),
         uncertain: false,
         source,
         rest: source.objects.iter(),
@@ -786,7 +876,7 @@ fn solve_family<T>(
             forced: Some(0),
             ..Frontier::default()
         };
-        let found = m.attempt(|m| resolve(m, &mut heads, goal, &mut pass, &mut accept))?;
+        let found = m.attempt(|m| resolve(m, &mut heads, goal, &mut pass, None, &mut accept))?;
         depth = pass.depth;
         if found.is_some() {
             return Ok(found);
@@ -843,22 +933,153 @@ fn pattern_goal(
     }
 }
 
-pub fn closed(
-    k: &mut Kernel,
-    source: Candidates<'_>,
-    goal: Id,
-) -> Result<Option<Suggestion>, String> {
+pub(super) fn eligible(k: &mut Kernel, source: Candidates<'_>, goal: Id) -> Result<bool, String> {
     let Some(family) = k.rigid_head(goal) else {
-        return Ok(None);
+        return Ok(false);
     };
     for &id in source.objects {
         if matches!(role(k, id, family)?, Role::Higher | Role::Reduced) {
-            return matching(k, |m| {
-                solve_family(m, source, goal, &mut false, |_, _, proof| Ok(Some(proof)))
-            });
+            return Ok(true);
         }
     }
-    Ok(None)
+    Ok(false)
+}
+
+// A checked short call can also arise by resolving each operand as a
+// nullary rule. Replay just those heads with the same shared equations.
+// In particular a projection, widening or neutral at a function type
+// may be accepted only by the complete-application probe.
+fn direct(m: &mut Matcher<'_>, mut raw: Id, domains: &[Id], locals: &[Id]) -> Result<bool, String> {
+    let mut args = Vec::new();
+    while let App(f, x) = m.kernel().node(raw) {
+        args.push(x);
+        raw = f;
+    }
+    if args.len() != domains.len() {
+        return Ok(false);
+    }
+    let d = locals.len();
+    for (arg, &dom) in args.into_iter().rev().zip(domains) {
+        let goal = m.normal(dom, d)?;
+        let Some(family) = m.kernel().rigid_head(goal) else {
+            return Ok(false);
+        };
+        let k = m.kernel();
+        let ty = match k.node(arg) {
+            Const => k.constant_type(arg),
+            Var(i) => k.weaken(locals[d - i - 1], i + 1)?,
+            _ => return Ok(false),
+        };
+        let result = Telescope::new(ty).result(k)?;
+        if k.rigid_head(result.ty) != Some(family)
+            || !matches!(clause(m, arg, ty, goal, d)?, Some(ds) if ds.is_empty())
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+// An open telescope never leaves this matcher. Only the raw application
+// is handed back to the synthesis driver for its full scoped LF probe.
+pub(super) fn viable(
+    k: &mut Kernel,
+    goal: Id,
+    head: Id,
+    ty: Id,
+    locals: &[Id],
+    short: &mut Vec<Id>,
+) -> Result<bool, String> {
+    let scope = locals.len();
+    if k.rigid_head(goal).is_none() {
+        return Ok(false);
+    }
+    let mut applicable = false;
+    matching(k, |m| {
+        m.attempt::<()>(|m| {
+            if let Ok(Some(domains)) = clause(m, head, ty, goal, scope) {
+                // The first premise has no earlier sibling to solve its head.
+                // Match the driver's binder descent. A flexible head here
+                // needs the ordinary complete-application probe instead.
+                if let Some(&first) = domains.first() {
+                    let mut term = first;
+                    let mut depth = scope;
+                    while let Ok(wh) = m.normal(term, depth) {
+                        if let Pi(_, _, body, _) = m.kernel().node(wh) {
+                            term = body;
+                            depth += 1;
+                        } else {
+                            applicable = m.kernel().rigid_head(wh).is_some();
+                            break;
+                        }
+                    }
+                }
+                if applicable {
+                    for term in std::mem::take(short) {
+                        m.save()?;
+                        let covered = direct(m, term, &domains, locals).unwrap_or(false);
+                        m.reject()?;
+                        m.kernel().check_budget()?;
+                        if !covered {
+                            short.push(term);
+                        }
+                    }
+                }
+            }
+            m.kernel().check_budget()?;
+            Ok(None)
+        })
+    })?;
+    Ok(applicable)
+}
+
+pub(super) fn application(
+    k: &mut Kernel,
+    source: Candidates<'_>,
+    goal: Id,
+    head: Id,
+    ty: Id,
+    locals: &[Id],
+    (d, pool): (&mut Decoder, &mut Pool),
+) -> Result<Option<Id>, String> {
+    matching(k, |m| {
+        m.attempt(|m| {
+            let mut heads = Heads {
+                projected_facts: HashSet::new(),
+                uncertain: false,
+                source,
+                rest: source.objects.iter(),
+                families: HashMap::new(),
+            };
+            let mut pass = Frontier {
+                depth: crate::lf::MAX_CHECK_DEPTH,
+                ..Frontier::default()
+            };
+            let Some(domains) = clause(m, head, ty, goal, locals.len())? else {
+                return Ok(None);
+            };
+            let mut todo = vec![Work::Apply(head, domains.len())];
+            let locals = Rc::new(locals.to_vec());
+            for (i, premise) in domains.into_iter().rev().enumerate() {
+                todo.push(Work::Goal(premise, locals.clone(), 2 + i));
+            }
+            let found = drive(
+                m,
+                &mut heads,
+                todo,
+                &mut pass,
+                Some((d, pool)),
+                |_, raw, _| Ok(Some(raw)),
+            )?;
+            if found.is_none()
+                && d.pending == 0
+                && (pass.unresolved || pass.truncated || heads.uncertain)
+            {
+                d.unresolved();
+            }
+            Ok(found)
+        })
+    })
 }
 
 // Preserve written indices where possible. Only an erased implicit may
@@ -1099,18 +1320,80 @@ pub fn answer(
     objects: &[Id],
     program: &Program,
     q: &Query,
+    output: Output<'_>,
+    left: &mut usize,
+) -> Result<Resolution, String> {
+    answer_with(k, objects, program, q, output, left, None)
+}
+
+// A direct fact has no proof premises. Its projected constructor and
+// implicit arguments determine the same witness as LF resolution.
+// A suspended clause, a partial projection or a higher-order index
+// cannot establish that overlap.
+fn projected_facts(
+    k: &mut Kernel,
+    program: &Program,
+    q: &Query,
+    name: &str,
+    arity: usize,
+) -> Result<HashSet<Id>, String> {
+    let mut facts = HashSet::new();
+    let family = k.lookup(name)?;
+    let plans = q.plans();
+    for c in &program.clauses {
+        k.tick()?;
+        if !program.admits(name, arity, c)
+            || plans.as_ref().is_some_and(|p| !p.prepared(c.identity()))
+        {
+            continue;
+        }
+        let Some(label) = c.constructor.as_deref() else {
+            continue;
+        };
+        k.charge(c.nodes.len() + c.spine.len());
+        k.check_budget()?;
+        if !c
+            .spine
+            .iter()
+            .all(|arg| matches!(arg, crate::frontend::Argument::Implicit(_)))
+            || c.nodes.iter().any(|n| matches!(n, Term::Pending))
+        {
+            continue;
+        }
+        let source = match program.projection(label) {
+            Some(projection) if projection.steps.is_empty() => projection.source.as_str(),
+            Some(_) => continue,
+            None => label,
+        };
+        if let Ok(id) = k.lookup(source) {
+            if matches!(role(k, id, family)?, Role::Direct) {
+                facts.insert(id);
+            }
+        }
+    }
+    Ok(facts)
+}
+
+pub(crate) fn answer_with(
+    k: &mut Kernel,
+    objects: &[Id],
+    program: &Program,
+    q: &Query,
     mut output: Output<'_>,
     left: &mut usize,
+    mut draw: Option<(&mut Decoder, &mut Pool)>,
 ) -> Result<Resolution, String> {
     let proof = matches!(output, Output::Proof(_));
     let witness = matches!(output, Output::Witness);
     let Term::Call(name, args) = &q.pattern()[q.root] else {
         return Ok(Resolution::FirstOrder);
     };
-    let skip = q.all || !q.setup.is_empty();
+    // A paid draw selects one witness. Its caller owns enumeration.
+    // Computed inputs still need their first-order setup constraints.
+    let skip = (q.all && draw.is_none()) || !q.setup.is_empty();
     let route = route(k, program, q, left, skip)?;
     if *left == 0 {
-        return if proof {
+        return if proof && draw.is_none() {
             Err("certificate search budget exhausted".into())
         } else {
             Ok(Resolution::Answer("budget_exhausted\n".into()))
@@ -1121,6 +1404,27 @@ pub fn answer(
     }
     let mut hidden = false;
     let mut incomplete = !route.active || skip;
+    let (name, arity) = program.canonical(name, args.len());
+    let projected = || {
+        program
+            .clauses
+            .iter()
+            .any(|c| program.admits(name, arity, c))
+    };
+    if let Some((d, pool)) = &mut draw {
+        // A projected clause can compute an answer that the LF matcher
+        // cannot construct. Keep both searches on the same frontier.
+        if incomplete {
+            return Ok(Resolution::Incomplete);
+        }
+        if projected() {
+            match d.uniform(2, pool) {
+                Some(0) => (),
+                Some(_) => return Ok(Resolution::FirstOrder),
+                None => return Ok(Resolution::Answer(String::new())),
+            }
+        }
+    }
     let result = if incomplete {
         String::new()
     } else {
@@ -1138,63 +1442,65 @@ pub fn answer(
                     incomplete = true;
                     return Ok(None);
                 };
-                solve_family(
-                    m,
-                    Candidates {
-                        objects,
-                        scope: &program.scope,
-                    },
-                    goal,
-                    &mut incomplete,
-                    |k, original, proposal| {
-                        let Some(claim) =
-                            claim_text(k, original, q, &mut hidden, crate::lf::MAX_CHECK_DEPTH)?
-                        else {
-                            return Ok(None);
-                        };
-                        if !proof && !witness && !hidden {
-                            let same = crate::lf_parse::check_resolved(
-                                k,
-                                q,
-                                &claim,
-                                original,
-                                proposal.term,
-                                &proposal.text,
-                            )?;
-                            return Ok(same.then(|| format!("{claim}\n")));
+                let source = Candidates {
+                    objects,
+                    scope: &program.scope,
+                };
+                let accept = |k: &mut Kernel, original, proposal: Suggestion| {
+                    let Some(claim) =
+                        claim_text(k, original, q, &mut hidden, crate::lf::MAX_CHECK_DEPTH)?
+                    else {
+                        return Ok(None);
+                    };
+                    if !proof && !witness && !hidden {
+                        let same = crate::lf_parse::check_resolved(
+                            k,
+                            q,
+                            &claim,
+                            original,
+                            proposal.term,
+                            &proposal.text,
+                        )?;
+                        return Ok(same.then(|| format!("{claim}\n")));
+                    }
+                    let text = format!("%check {} : {}\n", proposal.text, claim);
+                    let same = match &mut output {
+                        Output::Proof(Some(graph)) => {
+                            graph.record_resolved(k, q, &text, original)?
                         }
-                        let text = format!("%check {} : {}\n", proposal.text, claim);
-                        let same = match &mut output {
-                            Output::Proof(Some(graph)) => {
-                                graph.record_resolved(k, q, &text, original)?
-                            }
-                            _ => crate::lf_parse::read_answer(k, q, &text, |k, goal| {
-                                k.equal(original, goal)
-                            })?,
-                        };
-                        Ok(same.then(|| {
-                            if proof {
-                                text
-                            } else if witness {
-                                format!("{claim}\n  {text}")
-                            } else {
-                                format!("{claim}\n")
-                            }
-                        }))
-                    },
-                )
+                        _ => crate::lf_parse::read_answer(k, q, &text, |k, goal| {
+                            k.equal(original, goal)
+                        })?,
+                    };
+                    Ok(same.then(|| {
+                        if proof {
+                            text
+                        } else if witness {
+                            format!("{claim}\n  {text}")
+                        } else {
+                            format!("{claim}\n")
+                        }
+                    }))
+                };
+                match &mut draw {
+                    Some((d, pool)) => {
+                        let facts = projected_facts(m.kernel(), program, q, name, arity)?;
+                        path_family(m, source, goal, facts, d, pool, accept)
+                    }
+                    None => solve_family(m, source, goal, &mut incomplete, accept),
+                }
             })?;
             Ok(candidate.unwrap_or_default())
         })?
     };
     incomplete |= route.partial;
-    let (name, arity) = program.canonical(name, args.len());
-    if result.is_empty()
-        && !program
-            .clauses
-            .iter()
-            .any(|c| program.admits(name, arity, c))
-    {
+    if let Some((d, _)) = draw {
+        if result.is_empty() && (hidden || incomplete) {
+            d.unresolved();
+        }
+        return Ok(Resolution::Answer(result));
+    }
+    if result.is_empty() && !projected() {
         return if proof {
             Err("no ground certificate found".into())
         } else if hidden || incomplete {

@@ -3213,6 +3213,28 @@ impl Run {
     ) -> Result<String, String> {
         drive(prog, query, p, self, output, None, budget)
     }
+
+    // The enclosing draw owns its LF signature. Even identical query
+    // text may refer to different declarations on a sibling path.
+    pub(crate) fn path(
+        self,
+        prog: &Program,
+        query: &Query,
+        p: &mut Pool,
+        d: &mut Decoder,
+        output: Output<'_>,
+        budget: &mut usize,
+    ) -> Result<String, String> {
+        drive(
+            prog,
+            query,
+            p,
+            self,
+            output,
+            Some((d, &mut Cache::new(false))),
+            budget,
+        )
+    }
 }
 
 pub fn probe(
@@ -3413,6 +3435,12 @@ fn drive(
                 }
                 if certify && decoder.is_none() {
                     return Err("certificate search budget exhausted".to_string());
+                }
+                if let Some((d, _)) = &mut decoder {
+                    if d.combined {
+                        d.unresolved();
+                        return Ok(String::new());
+                    }
                 }
                 out.push_str("budget_exhausted\n");
                 return Ok(out);
@@ -3618,7 +3646,7 @@ fn drive(
                     if check_coverage
                         && matches!(s.heap.get(id), Some(Term::Call(name,_)) if prog.blocked(name))
                     {
-                        if decoder.is_some() {
+                        if decoder.as_ref().is_some_and(|(d, _)| !d.combined) {
                             return Err("unresolved premise in decoded search".into());
                         }
                         unresolved = true;
@@ -3775,7 +3803,7 @@ fn drive(
             // the erased field. Only same-spelling clauses can supply it.
             let step = match (step, erased) {
                 (Step::Wait, Some((pos, id))) => {
-                    if decoder.is_some() {
+                    if decoder.as_ref().is_some_and(|(d, _)| !d.combined) {
                         return Err("unresolved predicate preimage in decoded search".into());
                     }
                     let Term::Call(name, args) = &s.heap[s.get(id)] else {
@@ -3783,7 +3811,7 @@ fn drive(
                     };
                     unresolved = true;
                     s.delayed.remove(pos);
-                    s.clauses(id, prog, name.clone(), args.clone(), false)
+                    s.clauses(id, prog, name.clone(), args.clone(), decoder.is_some())
                 }
                 (step, _) => step,
             };
@@ -4096,6 +4124,16 @@ fn drive(
     }
     if certify && decoder.is_none() {
         return Err("no ground certificate found".to_string());
+    }
+    // An enclosing derivation consumes just the answer text. A
+    // nullary proposition can itself be named no_answer or unresolved.
+    if let Some((d, _)) = decoder {
+        if d.combined {
+            if unresolved && out.is_empty() {
+                d.unresolved();
+            }
+            return Ok(out);
+        }
     }
     if unresolved {
         out.push_str("unresolved\n");

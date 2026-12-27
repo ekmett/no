@@ -2,7 +2,7 @@
 //! Each leaf is a whole dyadic cylinder. An excluded region has no nodes.
 //! Removing adjacent intervals thus leaves no internal boundary between them.
 use super::{Draw, Tape};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone)]
 pub(super) struct Frontier {
@@ -10,19 +10,34 @@ pub(super) struct Frontier {
     // Root draws need only the number of prefixes at each depth.
     // The reverse index lets a cut remove a prefix by swap-and-pop.
     levels: Vec<Vec<Vec<u8>>>,
+    // Ordinary walks index the same leaves by (depth, prefix) instead
+    // of keeping sampling rows. Splitting a leaf updates both orders.
+    priority: Option<BTreeSet<(usize, Vec<u8>)>>,
 }
 
 impl Frontier {
     pub fn new() -> Self {
+        Self::root(None)
+    }
+    pub fn ordered() -> Self {
+        Self::root(Some(BTreeSet::new()))
+    }
+    fn root(priority: Option<BTreeSet<(usize, Vec<u8>)>>) -> Self {
         let mut tree = Self {
             live: BTreeMap::new(),
             levels: Vec::new(),
+            priority,
         };
         tree.add(Vec::new());
         tree
     }
     fn add(&mut self, key: Vec<u8>) {
         let d = key.len();
+        if let Some(order) = &mut self.priority {
+            self.live.insert(key.clone(), 0);
+            order.insert((d, key));
+            return;
+        }
         if self.levels.len() <= d {
             self.levels.resize_with(d + 1, Vec::new)
         }
@@ -31,6 +46,12 @@ impl Frontier {
         row.push(key);
     }
     fn drop_leaf(&mut self, key: &[u8]) {
+        if let Some(order) = &mut self.priority {
+            let (key, _) = self.live.remove_entry(key).unwrap();
+            let removed = order.remove(&(key.len(), key));
+            debug_assert!(removed);
+            return;
+        }
         let row = &mut self.levels[key.len()];
         let slot = self.live.remove(key).unwrap();
         row.swap_remove(slot);
@@ -44,6 +65,12 @@ impl Frontier {
     pub fn empty(&self) -> bool {
         self.live.is_empty()
     }
+    // A deep failure leaves its siblings live. Visit larger cylinders
+    // first, breaking ties from the left, without changing any address.
+    pub fn first(&self) -> Vec<u8> {
+        self.priority.as_ref().unwrap().first().unwrap().1.clone()
+    }
+
     pub fn len(&self) -> usize {
         self.live.len()
     }
@@ -280,6 +307,37 @@ mod tests {
             }
         }
         assert!(t.empty());
+    }
+
+    #[test]
+    fn ordinary_draws_choose_the_shortest_leftmost_live_prefix() {
+        // For each subset of eighths, enumerate whole blocks in priority
+        // order independently of the frontier representation.
+        for mask in 1..256 {
+            let mut t = Frontier::ordered();
+            for i in 0..8 {
+                if mask & (1 << i) == 0 {
+                    let (lo, hi) = cylinder(format!("{i:03b}").as_bytes());
+                    t.remove(&lo, hi.as_deref());
+                }
+            }
+            let mut remaining = mask;
+            for depth in 0..=3 {
+                let width = 8 >> depth;
+                for start in (0..8).step_by(width) {
+                    let block = ((1 << width) - 1) << start;
+                    if remaining & block == block {
+                        let expected = format!("{start:03b}");
+                        let first = t.first();
+                        assert_eq!(first, &expected.as_bytes()[..depth], "live {remaining:08b}");
+                        let (lo, hi) = cylinder(&first);
+                        t.remove(&lo, hi.as_deref());
+                        remaining &= !block;
+                    }
+                }
+            }
+            assert!(t.empty());
+        }
     }
 
     #[test]

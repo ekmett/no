@@ -8,10 +8,10 @@ elif [[ $# -lt 2 || $# -gt 3 ]]; then
     echo "usage: ./test.sh [NO NO_CHECK [NO_PROOF]]" >&2
     exit 2
 fi
-for suite in consistency replay explicit classes literate equations events rule_tree; do
+for suite in consistency replay explicit classes literate equations events rule_tree decoder; do
     python3 "tests/$suite.py" "$1" "$2"
 done
-for suite in commands check residues affine separator lf modules linear unique decoder lsp; do
+for suite in commands check residues affine separator lf modules linear unique lsp; do
     python3 "tests/$suite.py" "$1"
 done
 if [[ $# -eq 3 ]]; then

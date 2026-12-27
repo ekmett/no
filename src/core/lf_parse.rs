@@ -14,6 +14,8 @@ use std::fmt::Write;
 use std::sync::Arc;
 #[path = "class_declaration.rs"]
 mod class_declaration;
+#[path = "cursor.rs"]
+mod cursor;
 #[path = "equations.rs"]
 mod equations;
 #[path = "events.rs"]
@@ -448,6 +450,7 @@ enum Comma {
 }
 
 pub struct Parser {
+    journal: cursor::Journal,
     // For [ its matching ]. For binder candidates the matched dot or first blocker.
     ends: Vec<usize>,
     #[cfg(test)]
@@ -811,6 +814,7 @@ impl Parser {
             ends,
             #[cfg(test)]
             scanned: 0,
+            journal: cursor::Journal::default(),
             blocks: equations::Blocks::index(&mut tokens),
             bindings: crate::elab::Locals::default(),
             discovery: None,
@@ -852,6 +856,11 @@ impl Parser {
         } else {
             next
         };
+    }
+    pub fn has_all_queries(&self) -> bool {
+        self.tokens
+            .windows(2)
+            .any(|pair| pair[0].text == "%query" && pair[1].text == "all")
     }
     pub fn has_queries(&self) -> bool {
         self.tokens.iter().any(|t| t.text == "%query")
@@ -1425,19 +1434,8 @@ impl Parser {
         &mut self,
         k: &mut Kernel,
         syntax: Signature,
-        declarations: Option<&mut Vec<Id>>,
-    ) -> Result<(String, Id), String> {
-        let binding = self.read_synthesis_binding(k, syntax, declarations, true)?;
-        Ok((binding.name, binding.ty))
-    }
-
-    fn read_synthesis_binding(
-        &mut self,
-        k: &mut Kernel,
-        syntax: Signature,
         mut declarations: Option<&mut Vec<Id>>,
-        final_only: bool,
-    ) -> Result<Binding, String> {
+    ) -> Result<(String, Id), String> {
         let simple = matches!(syntax, Signature::Opaque);
         while self.peek() != "%synth" {
             if self.tokens[self.at].public_marker && self.tokens[self.at + 1].text == "%synth" {
@@ -1467,7 +1465,6 @@ impl Parser {
                 }
             }
         }
-        let line = self.tokens[self.at].line;
         self.expect("%synth")?;
         let name = self.constant_name()?;
         if self.scope.contains_key(&name) || k.lookup(&name).is_ok() {
@@ -1480,16 +1477,11 @@ impl Parser {
             self.signature(k)?
         };
         self.expect(".")?;
-        if final_only && !self.peek().is_empty() {
+        if !self.peek().is_empty() {
             return Err("expected a single final synthesis directive".to_string());
         }
         k.check_closed(goal, TYPE, false)?;
-        Ok(Binding {
-            name,
-            ty: goal,
-            request: Request::Synthesize(goal),
-            line,
-        })
+        Ok((name, goal))
     }
 
     pub fn witness(&self, k: &mut Kernel, name: &str, goal: Id, text: &str) -> Result<Id, String> {
@@ -1523,6 +1515,15 @@ impl Parser {
         let mut driver = self.discovery.ok_or("expected supplied LF evidence")?;
         let propose = producer.unwrap_or(&mut driver.produce);
         let text = k.propose(|worker| propose(worker, self.candidates(), b.request))?;
+        self.accept(k, b, text)
+    }
+
+    fn accept(
+        &mut self,
+        k: &mut Kernel,
+        b: &Binding,
+        text: String,
+    ) -> Result<(Id, String), String> {
         let assignment = format!("{} = {}\n", b.name, text);
         let term = self.witness(k, &b.name, b.ty, &assignment)?;
         self.certificates.push_str(&assignment);
@@ -1988,9 +1989,12 @@ impl Parser {
                     head
                 ));
             }
-            self.search_heads.insert(head.to_owned());
+            if self.search_heads.insert(head.to_owned()) {
+                self.journal.heads.push(head.to_owned());
+            }
             self.pending_search
                 .push((line, t, Search::Rule(name.clone())));
+            self.journal.rules.push(name.clone());
             self.rules.insert(name.clone());
             return Ok(format!("%rule {}", name));
         }
@@ -2118,6 +2122,10 @@ impl Parser {
                 }
             }
         }
+        self.finish_program(k)
+    }
+
+    fn finish_program(&mut self, k: &mut Kernel) -> Result<(), String> {
         self.lower_search(k)?;
         if let Some(discovery) = self.discovery {
             self.program.scope = self.scope.clone();
@@ -2768,7 +2776,7 @@ fn write_query(
 
 #[path = "statement.rs"]
 mod statement;
-pub use statement::{CheckedStatement, Synthesis};
+pub use statement::{CheckedStatement, Obligation, Synthesis};
 
 pub fn replay(
     modules: &Modules,

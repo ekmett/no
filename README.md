@@ -139,6 +139,9 @@ the original type.
 %query pres input (lit 0) base result typed _
 ```
 
+The two bindings and the query form [one search path](LF.md#two-bindings-and-a-query).
+If the query fails, No can revisit either binding.
+
 The [application case](examples/linear-stlc.no#L37-L45) does substitution
 by function application. In `db v dv`, the body derivation `db` receives
 an [erased](LF.md#terms-types-and-quantities) value `v` of quantity `0`

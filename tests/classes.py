@@ -414,7 +414,9 @@ both a b = <step, step>
         assert run(text, "--proof-graph") == graph
     text = make + "%synth use : " + given + "a"
     expected = compile_proof(text, "use = a => seed")
-    assert run(text, "--bits", "0", "--proof-graph") == expected
+    # The method itself and its eta expansion are separate derivations.
+    assert run(text, "--bits", "0", "--proof-graph") == compile_proof(text, "use = seed")
+    assert run(text, "--bits", "1", "--proof-graph") == expected
     assert compile_proof(text, run(text, "--proof")) == expected
     reject_proof(text, "use = a d => seed")
     # Here the conclusion alone cannot determine the carrier. The
@@ -423,7 +425,12 @@ both a b = <step, step>
     goal = "{0 a : type}, [inspect a]. a ⊸ result"
     text = "result : type\n" + inspect + "%synth use : " + goal
     graph = compile_proof(text, "use = a x => observe x")
-    assert run(text, "--proof-graph") == run(text, "--bits", "-", "--proof-graph") == graph
+    # The method can stand alone, take just the carrier, or take both
+    # explicit arguments. Replay each derivation independently.
+    assert run(text, "--bits", "-").strip().endswith(" need_bit 2")
+    for bits, rhs in [("0", "observe"), ("10", "a => observe")]:
+        assert run(text, "--bits", bits, "--proof-graph") == compile_proof(text, "use = " + rhs)
+    assert run(text, "--proof-graph") == run(text, "--bits", "11", "--proof-graph") == graph
     deferred = """item : type
 token : type -> type
 v : token item

@@ -1,4 +1,5 @@
 """Check Rust LF graphs relative to an explicitly declared signature."""
+from itertools import permutations
 from pathlib import Path
 import subprocess
 import sys
@@ -81,44 +82,64 @@ elim : {0 n : idx} -> token n -o (0 p : idx -> type) -> int -o p n
         widened.add("\nconst of_nat " in graph)
     assert widened == {False, True}
 
-    # One forced argument and two interchangeable linear arguments.
-    # The addresses must still recover both checked callers. Ordinary
-    # search may choose either one without consulting the decoder.
-    for need, given in (("int", "nat"), ("void", "void")):
-        text = (f"a : type\nb : type\npost : {need} -o a -o a -o b\n"
-                f"%synth use : {given} -o a -o a -o b\n")
-        expected = {compile_graph(text, "v x y => post v " + order) for order in ("x y", "y x")}
-        assert len(expected) == 2
-        shallow = ("--synth-depth", "1")
-        assert "unresolved" in run(no, "--synth-depth", "0", "--proof-graph", source, reject=True)
-        assert "budget" in run(no, "--steps", "64", "--proof-graph", source, reject=True)
-        assert "budget_exhausted" in run(no, *shallow, "--steps", "64", "--bits", "-", source)
-        assert "need_bit" in run(no, *shallow, "--bits", "-", source)
-        assert "depth_exhausted" in run(no, *shallow, "--bit-depth", "0", source)
-        listed = run(no, *shallow, "--bit-depth", "1", source).splitlines()
-        assert {line.split()[0] for line in listed} == {"0", "1"}
-        reached = set()
-        for line in listed:
+    # A shorter caller may leave an arrow in the result. Retain each
+    # graph, even when two callers agree after eta expansion.
+    def addressed(text, depth, expected, *, cutoff=False):
+        flags = ("--synth-depth", str(depth))
+        rows = run(no, *flags, "--bit-depth", "8", source).splitlines()
+        graphs = []
+        unresolved = False
+        for line in rows:
             address, caller = line.split()[0], line.partition(") ")[2]
-            graph = run(no, *shallow, "--bits", address, "--proof-graph", source)
+            args = (*flags, "--range", "--bits", address)
+            assert run(no, *args, source).strip() == line
+            if caller == "unresolved":
+                unresolved = True
+                run(no, *args, "--proof-graph", source, reject=True)
+                continue
+            graph = run(no, *args, "--proof-graph", source)
             term.write_text(caller)
             assert run(check, "--compile-proof", term, source) == graph
             term.unlink()
-            reached.add(graph)
-        assert reached == expected
-        for flags in ((), shallow, (*shallow, "--bit-depth", "1")):
-            assert run(no, *flags, "--proof-graph", source) in expected
+            verify(text, graph)
+            graphs.append(graph)
+        assert unresolved == cutoff
+        assert set(graphs) == expected and len(graphs) == len(expected)
 
-    # A nested operand needs full search. Ordinary search may finish
-    # with a short application, but the addressed path pays for it.
+    # Widening needs the first application. The unchanged void domain
+    # also permits the bare constant. Depth zero cannot permute the pair.
+    for need, given in (("int", "nat"), ("void", "void")):
+        text = (f"a : type\nb : type\npost : {need} -o a -o a -o b\n"
+                f"%synth use : {given} -o a -o a -o b\n")
+        full = {compile_graph(text, "v x y => post v " + order) for order in ("x y", "y x")}
+        short = {compile_graph(text, body) for body in ("v => post v", "v x => post v x")}
+        if need == "void":
+            short.add(compile_graph(text, "post"))
+        assert len(full) == 2 and full.isdisjoint(short)
+        assert run(no, "--synth-depth", "0", "--proof-graph", source) in short
+        addressed(text, 0, short, cutoff=True)
+        addressed(text, 1, short | full)
+        shallow = ("--synth-depth", "1")
+        assert "budget" in run(no, "--steps", "64", "--proof-graph", source, reject=True)
+        assert "budget_exhausted" in run(no, *shallow, "--steps", "1", "--bits", "-", source)
+        assert "need_bit" in run(no, *shallow, "--bits", "-", source)
+        assert "depth_exhausted" in run(no, *shallow, "--bit-depth", "0", source)
+        for flags in ((), shallow, (*shallow, "--bit-depth", "8")):
+            assert run(no, *flags, "--proof-graph", source) in short | full
+
+    # Ordinary and addressed search share the same nested-operand bound.
     text = ("a : type\nb : type\nc : type\nreceipt : type\n"
             "inner : a -o b\nouter : b -o c\npost : c -o a -o a -o receipt\n"
             "%synth use : a -o a -o a -o receipt\n")
-    source.write_text(text)
+    expected = {compile_graph(text, f"x y z => post (outer (inner {a})) {b} {c}")
+                for a, b, c in permutations("xyz")}
+    assert len(expected) == 6
     assert "unresolved" in run(no, "--synth-depth", "1", "--proof-graph", source, reject=True)
-    verify(text, run(no, "--synth-depth", "2", "--proof-graph", source))
-    assert "unresolved" in run(no, "--synth-depth", "2", "--bits", "-", source)
-    verify(text, run(no, "--synth-depth", "3", "--bit-depth", "4", "--proof-graph", source))
+    assert "unresolved" in run(no, "--synth-depth", "1", "--bits", "-", source)
+    assert "need_bit" in run(no, "--synth-depth", "2", "--bits", "-", source)
+    assert run(no, "--synth-depth", "2", "--proof-graph", source) in expected
+    addressed(text, 2, expected)
+    assert run(no, "--synth-depth", "3", "--bit-depth", "8", "--proof-graph", source) in expected
 
     # A single integer argument can consume both functions as well
     # as the natural input when a declared conversion wraps the call.
@@ -140,11 +161,17 @@ elim : {0 n : idx} -> token n -o (0 p : idx -> type) -> int -o p n
     # only a beta, so the first head leaves one alpha without a place.
     n = 6
     alpha, beta = "alpha -o " * n, "beta -o " * n
-    shortage = ("key : type\nstamp : key -> type\ndone : key -> type\n"
+    header = ("key : type\nstamp : key -> type\ndone : key -> type\n"
                 "alpha : type\nbeta : type\nwrapped : type\ntransport : beta -o wrapped\n"
                 "short : {0 k : key} -> stamp k -o " + "alpha -o " * (n - 1) + beta + "wrapped -o done k\n"
                 "post : {0 k : key} -> stamp k -o " + alpha + beta + "done k\n"
-                "%synth use : (0 k : key) -> stamp k -o " + alpha + beta + "done k\n")
+                "%synth use : (0 k : key) -> stamp k -o ")
+    # The original order admits a partial application even at depth
+    # zero. Move one alpha after the betas to force a permutation.
+    unchanged = header + alpha + beta + "done k\n"
+    direct = compile_graph(unchanged, "k => post {k}")
+    assert run(no, "--synth-depth", "0", "--proof-graph", source) == direct
+    shortage = header + "alpha -o " * (n - 1) + beta + "alpha -o done k\n"
 
     # Each successful operand here consumes a function and an amount.
     # subtotal has space for only four of the five pairs.
