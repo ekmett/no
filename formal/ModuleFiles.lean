@@ -119,21 +119,6 @@ def route {σ : Type} (path : FilePath) (entry : EStateM IO.Error σ String) (lo
     return .inr (snapshot path raw siblings,main,units)
   return .inl (raw,code)
 
--- A definition has a separate "=" token. Prose, comments and the
--- lambda arrow cannot select this route. The snapshot target still
--- checks the full grammar and the disjointness of the two readers.
-def spine {σ : Type} (path : FilePath) (entry : EStateM IO.Error σ String)
-    (load : Loader σ) : EStateM IO.Error σ (String ⊕ Snapshot) := do
-  match ← route path entry load with
-  | .inr (snap,_,_) => return .inr snap
-  | .inl (raw,code) =>
-    if (No.LFSyntax.tokens code).contains "=" then
-      return .inr (snapshot path raw [])
-    return .inl raw
-
-def readSpine (path : FilePath) : IO (String ⊕ Snapshot) :=
-  spine path (bounded path ModuleSource.maxBytes) (collect path)
-
 -- The closed verifier can use the units already decoded by the walk.
 def readClosed (path : FilePath) : IO (String ⊕ ModuleSource.Source) := do
   match ← route path (bounded path ModuleSource.maxBytes) (collect path) with
@@ -143,7 +128,6 @@ def readClosed (path : FilePath) : IO (String ⊕ ModuleSource.Source) := do
       | throw (IO.userError "invalid module graph")
     return .inr src
 
-#print axioms readSpine
 #print axioms readClosed
 
 end No.EventText.ModuleFiles

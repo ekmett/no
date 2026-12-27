@@ -9,7 +9,7 @@ namespace No.LFSequencePlan.Payload
 set_option autoImplicit false
 open Explicit (Raw)
 open LFRelative (Entry NatRead DecisionAt InScope Derives)
-open LFRelative.Sequence (History scope Schedule Check FixedAt)
+open LFRelative.Sequence (Definitions History scope Schedule Check FixedAt)
 open ChoiceRelation.Payload (Arg Test)
 open Eliminators (Forward Signature)
 
@@ -58,16 +58,16 @@ theorem Selected.reads (chosen : Selected ds start count terms values)
       rw [eq]
       exact ⟨k+1,by omega,.name decl body (by intro i h; cases h; omega) read⟩
 
-theorem Selected.prefix (chosen : Selected ds start count terms values) (after : start ≤ stop) :
+theorem Selected.prefix (defs : Definitions) (chosen : Selected ds start count terms values) (after : start ≤ stop) :
     let visible := min count (stop-start)
-    let h := history start terms visible stop
+    let h := history defs start terms visible stop
     h.size = stop ∧ Reads (scope ds h) start count stop values := by
   let visible := min count (stop-start)
   have room : visible ≤ terms.length := Nat.le_trans (Nat.min_le_left ..) chosen.size
-  have len := history_size (start:=start) (endPos:=stop) room (by unfold visible; omega)
+  have len := history_size (start:=start) (endPos:=stop) defs room (by unfold visible; omega)
   refine ⟨len,chosen.reads len ?_⟩
   intro j lt before
-  rw [history_body room,if_pos (by unfold visible; omega),Nat.add_sub_cancel_left]
+  rw [history_body defs room,if_pos (by unfold visible; omega),Nat.add_sub_cancel_left]
 
 private theorem operand_ok {x : Raw} {a : Arg} {prior : Nat}
     (reads : Reads σ start count stop values) (le : prior ≤ stop)
@@ -154,13 +154,13 @@ theorem condition_ok
 
 variable {s : Schedule}
 
-theorem Selected.fixed {c : Check}
+theorem Selected.fixed (defs : Definitions) {c : Check}
     (chosen : Selected ds start count terms values) (after : start ≤ c.stop)
     (formed : Schema.formed ds c.stop c.goal)
     (hit : condition ds start count c.stop c.goal c.term = some tests)
     (ok : ∀ t ∈ tests, Test.Holds values t) :
-    FixedAt ds (history start terms (Fixed.visible start count c) c.stop) c := by
-  obtain ⟨len,reads⟩ := chosen.prefix after
+    FixedAt ds (history defs start terms (Fixed.visible start count c) c.stop) c := by
+  obtain ⟨len,reads⟩ := chosen.prefix defs after
   obtain ⟨inc,typed⟩ := condition_ok len reads hit ok
   refine ⟨len.symm,?_,.strict (Schema.formed_ok formed _ len),?_,_,typed,rfl⟩
   · rw [Fixed.visible,len]; exact Schema.formed_scope formed
@@ -171,9 +171,9 @@ theorem Selected.binding (chosen : Selected s.decls.toArray start s.targets.leng
     Proven s start terms i (start+i) .nat term := by
   obtain ⟨t,index,actual⟩ := chosen.spelling _ before
   cases Option.some.inj (index.symm.trans slot)
-  let p := history start terms i (start+i)
+  let p := history s.definitions start terms i (start+i)
   have size : p.size = start+i :=
-    history_size (Nat.le_trans (Nat.le_of_lt before) chosen.size) (Nat.le_refl _)
+    history_size s.definitions (Nat.le_trans (Nat.le_of_lt before) chosen.size) (Nat.le_refl _)
   have formed : Schema.formed s.decls.toArray (start+i) .nat := rfl
   refine ⟨Schema.formed_scope formed,Schema.formed_ok formed p size,?_⟩
   rcases actual with rfl | ⟨j,lt,rfl,_⟩
@@ -187,7 +187,7 @@ theorem Selected.query (chosen : Selected s.decls.toArray start s.targets.length
     (hit : condition s.decls.toArray start s.targets.length s.decls.length goal term = some tests)
     (ok : ∀ t ∈ tests, Test.Holds values t) :
     Proven s start terms s.targets.length s.decls.length goal term true := by
-  have pre := chosen.prefix (stop:=s.decls.length) (by omega)
+  have pre := chosen.prefix s.definitions (stop:=s.decls.length) (by omega)
   dsimp only at pre
   rw [Nat.min_eq_left (by omega)] at pre
   obtain ⟨inc,typed⟩ := condition_ok pre.1 pre.2 hit ok
@@ -221,7 +221,7 @@ theorem ordinary {q : LFRelative.Sequence.Query}
   let goal := lt (.atom 3) (.atom 4)
   let fact := lt (.atom 3) (.atom 3)
   let ds : Array Entry := #[⟨"a",.nat,[]⟩,⟨"b",.nat,[]⟩,⟨"prior",fact,[]⟩]
-  let selected := history 0 [.num 7,.atom 3] 2 3
+  let selected := history ∅ 0 [.num 7,.atom 3] 2 3
   let valid := fun t => (LFRelative.Sequence.fixedAt ds selected ⟨3,t,goal⟩ 1024).isOk
   return condition ds 0 2 3 goal (.atom 5) == some [.eq (.cell 0) (.cell 1)] &&
     condition ds 0 2 3 goal .decide == some [.lt (.cell 0) (.cell 1)] &&

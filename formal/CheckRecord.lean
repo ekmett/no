@@ -2,7 +2,7 @@ import OpenLawComparisonCaller
 import LFRelativeChain
 import LFRelativeJoint
 import ClosedDispatch
-import ModuleFiles
+import SpineFiles
 import SubjectTagSource
 import LFRelativeDiagnostic
 import LFSequenceDispatchCaller

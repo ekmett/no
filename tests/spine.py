@@ -1011,6 +1011,46 @@ with tempfile.TemporaryDirectory() as tmp:
     plan_for(audit.replace("q 15", "q 12"))
     run(lean, "--spine-proof", source, reject=True)
 
+    # Run the original literate source, retaining the unused oldSize slot.
+    # Both a supplied graph and a fresh opening select seven.
+    workfile = source
+    source = Path(__file__).resolve().parents[1] / "examples" / "packing.lno"
+    plan.write_text(run(lean, "--spine-plan", source))
+    graph = run(no, "--proof-graph", source)
+    dag.write_text(graph)
+    row = run(lean, "--spine-values", dag, source)
+    assert readback(row, relative=True, expected_graph=graph).startswith("perBox = 7\n")
+    readback(relative=True, expected_graph=graph)
+
+    # Without the audit, oldSize also fits. Its graph cannot open the
+    # record for the literal four, even though both pick the red slip.
+    text = source.read_text()
+    source = root / "packing.lno"
+    plan_for(text.replace("> %query counted", "> # %query counted"))
+    red = "%check red : (shipped 14)\n"
+    literal, row = selected_graph("perBox = 4\n" + red)
+    readback(row, relative=True, expected_graph=literal)
+    term.write_text("perBox = oldSize\n" + red)
+    dag.write_text(run(check, "--compile-proof", term, source))
+    run(lean, "--verify-relative", source, dag)
+    full.write_text(row)
+    run(lean, "--link-spine", source, plan, full, dag, reject=True)
+
+    # A pin to a defined name and a check on its body both use the
+    # original prefix. An unchecked or forward alias cannot supply it.
+    source = workfile
+    earlier = "oldSize : nat = 4\ncopy : nat = oldSize\n"
+    use = "px : p copy\nfact : r copy px\n%synth n : nat\n%query r n px\n"
+    plan_for("p : nat -> type\nr : (0 k : nat) -> p k -> type\n" + earlier + use)
+    graph, row = selected_graph("n = copy\n%check fact : (r n px)\n")
+    readback(row, relative=True, expected_graph=graph)
+    checked = "%synth n : nat\n%check decide : lt copy 5\n"
+    plan_for(earlier + checked)
+    readback(relative=True)
+    for bad in (earlier.replace("= 4", "= 5"), "copy : nat = oldSize\noldSize : nat = 4\n"):
+        source.write_text(bad + checked)
+        run(lean, "--spine-proof", source, reject=True)
+
     # An incidental literal or a different binding cannot supply n.
     for tail in ("%query lt 0 2\n",
                  "%synth m : nat\n%query lt m 2\n",

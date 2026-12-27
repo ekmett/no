@@ -1726,15 +1726,30 @@ private def reconsider {s : Schedule} {start : Nat} (next : Audited s start)
     next.val.2 != .full && (earlier.rows.take sizes.length).map List.length != sizes
   | _ => false
 
+private def checkPrefix (s : Schedule) (ds : Array Entry) (same : ds = s.decls.toArray)
+    (start fuel : Nat) : Option {_left : Nat // CheckedPrefix s start} := do
+  if empty : s.definitions.isEmpty then return ⟨fuel,Or.inl empty⟩
+  -- Pay for reading the table, taking the prefix and inspecting pin targets.
+  let fee := 2 * s.definitions.size + start + s.targets.length
+  guard (s.definitions.size ≤ start ∧ fee ≤ fuel)
+  if prior : s.definitions.toList.all (fun p => decide (p.1 < start)) then
+    match hit : LFRelative.Sequence.loop s.definitions .extended ds []
+        (s.decls.take start) [] #[] [] [] (fuel-fee) with
+    | .ok ([],left) =>
+      return ⟨left,Or.inr ⟨fun i t h => of_decide_eq_true
+        (List.all_eq_true.mp prior (i,t) (Std.HashMap.mem_toList_iff_getElem?_eq_some.mpr h)),
+        _,_,same ▸ hit⟩⟩
+    | _ => failure
+  else failure
+
 def compile (s : Schedule) (frame : Nat) : Option (Problem s) := do
-  -- These menus construct histories from bindings alone.
-  guard s.definitions.isEmpty
   let start := s.targets.head?.getD s.decls.length
   let count := s.targets.length
   guard (count + s.queries.length ≤ 4095)
   let ds := s.decls.toArray
   if order : s.targets = List.range' start count ∧ start + count ≤ s.decls.length then
     let ⟨left,formed⟩ ← (LFRelative.formation ds s.decls 0 LFRelative.allowance).attach
+    let ⟨left,checked⟩ ← checkPrefix s ds rfl start left
     let cells := if s.queries.isEmpty then 0 else count
     guard (cells ≤ left)
     let ⟨(rem,pins),ready⟩ ←
@@ -1769,7 +1784,7 @@ def compile (s : Schedule) (frame : Nat) : Option (Problem s) := do
             if same : probes s start rs = tests ∧ covered tier rs then
               have paired := (covered_iff active sampled).mp same.2
               return ⟨_,rs,order.1,order.2,h,⟨_,_,_,_,ready,c.2⟩,
-                Option.isSome_iff_exists.mpr ⟨_,formed⟩,registered,observed,extra.1,
+                Option.isSome_iff_exists.mpr ⟨_,formed⟩,checked,registered,observed,extra.1,
                 ⟨grant,available,by rw [same.1]; exact Option.isSome_iff_exists.mpr ⟨_,validated⟩⟩,
                 p,tier,ok,extra.2,paired.1,paired.2,status,tested⟩
       failure

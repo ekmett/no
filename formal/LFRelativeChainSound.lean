@@ -519,6 +519,47 @@ structure Certificate (src dag : String) (s : Schedule)
   checked : Replay s.definitions s.decls.toArray s.queries #[] s.decls roots us s.checks
   uses : ∀ u ∈ us, Usage.run u [] = some []
 
+-- Source-only plans replay every declaration in the fixed prefix,
+-- even when no chosen term depends on it.
+theorem prefix_checked
+    (ok : loop defs .extended rows [] ds [] #[] [] [] fuel = .ok ([],left)) :
+    Readings defs rows [] #[] ds [] [] := by
+  obtain ⟨_,tail,same,h⟩ := checked ok
+  simp at same
+  subst tail
+  exact h.readings
+
+theorem Readings.definitionAt {decls : List Entry} {rs vs} {t : Raw}
+    (written : defs[i]? = some t) (lt : i < decls.length)
+    (trace : Readings defs rows qs past ds rs vs)
+    (rest : decls.drop past.size = ds) (history : Installed defs past [])
+    (pos : past.size ≤ i) (first : ∀ r ∈ rs, i < r.ordinal) :
+    ∃ d st, decls[i]? = some d ∧ Installed defs st [] ∧
+      FixedAt rows st ⟨i,t,d.ty⟩ := by
+  induction trace with
+  | done =>
+    have len := congrArg List.length rest
+    simp at len
+    omega
+  | decl empty _ _ _ ih =>
+    apply ih (by rw [Array.size_push,←List.drop_drop,rest]; rfl)
+      (by simpa only [empty] using history.source) _ first
+    rw [Array.size_push]
+    exact Nat.lt_of_le_of_ne pos (by intro eq; rw [eq,written] at empty; contradiction)
+  | @defined st d ds rs vs x defn checked _ ih =>
+    by_cases atSlot : st.size = i
+    · subst i
+      cases Option.some.inj (defn.symm.trans written)
+      have head := congrArg (fun xs => xs[0]?) rest
+      exact ⟨d,st,by simpa [List.getElem?_drop] using head,history,checked⟩
+    exact ih (by rw [Array.size_push,←List.drop_drop,rest]; rfl)
+      (by simpa only [defn] using history.source)
+      (by rw [Array.size_push]; omega) first
+  | @bind _ _ _ r _ _ _ _ bound _ _ =>
+    have := first r List.mem_cons_self
+    have := bound.position
+    omega
+
 -- A declared constant is checked even if the graph never references
 -- its name. Earlier bodies at that point come from the source alone.
 theorem Readings.declared
@@ -528,36 +569,7 @@ theorem Readings.declared
     ∃ d past, s.decls[i]? = some d ∧ Installed s.definitions past [] ∧
       FixedAt s.decls.toArray past ⟨i,t,d.ty⟩ := by
   obtain ⟨lt,prior⟩ := parsed.prior written
-  have lookup {past ds rs vs}
-      (trace : Readings s.definitions s.decls.toArray s.queries past ds rs vs)
-      (rest : s.decls.drop past.size = ds) (history : Installed s.definitions past [])
-      (pos : past.size ≤ i) (first : ∀ r ∈ rs, i < r.ordinal) :
-      ∃ d st, s.decls[i]? = some d ∧ Installed s.definitions st [] ∧
-        FixedAt s.decls.toArray st ⟨i,t,d.ty⟩ := by
-    induction trace with
-    | done =>
-      have len := congrArg List.length rest
-      simp at len
-      omega
-    | decl empty _ _ _ ih =>
-      apply ih (by rw [Array.size_push,←List.drop_drop,rest]; rfl)
-        (by simpa only [empty] using history.source) _ first
-      rw [Array.size_push]
-      exact Nat.lt_of_le_of_ne pos (by intro eq; rw [eq,written] at empty; contradiction)
-    | @defined st d ds rs vs x defn checked _ ih =>
-      by_cases atSlot : st.size = i
-      · subst i
-        cases Option.some.inj (defn.symm.trans written)
-        have head := congrArg (fun xs => xs[0]?) rest
-        exact ⟨d,st,by simpa [List.getElem?_drop] using head,history,checked⟩
-      exact ih (by rw [Array.size_push,←List.drop_drop,rest]; rfl)
-        (by simpa only [defn] using history.source)
-        (by rw [Array.size_push]; omega) first
-    | @bind _ _ _ r _ _ _ _ bound _ _ =>
-      have := first r List.mem_cons_self
-      have := bound.position
-      omega
-  apply lookup done (by simp) (by simp [Installed]) (by simp)
+  apply Readings.definitionAt written lt done (by simp) (by simp [Installed]) (by simp)
   intro r mem
   have live := List.mem_map_of_mem (f := Root.ordinal) mem
   rw [order,Schedule.slots] at live

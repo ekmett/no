@@ -5,13 +5,17 @@ import ChoiceTape
 namespace No.LFSequencePlan
 set_option autoImplicit false
 open LFRelative (Entry)
-open LFRelative.Sequence (Check History Schedule fixedAt)
+open LFRelative.Sequence (Check Definitions History Schedule fixedAt)
 open Explicit (Raw)
 
--- Only real declaration slots enter history. Prefix and trailing
--- opaque declarations have no installed body.
-def history (start : Nat) (ts : List Raw) (i endPos : Nat) : History :=
-  (List.replicate start none ++ (ts.take i).map some ++
+-- Keep the declaration index even for unused definitions. Only
+-- synthesized bindings acquire bodies from the assignment.
+def sourceBodies (defs : Definitions) (start : Nat) : List (Option Raw) :=
+  if defs.isEmpty then List.replicate start none
+  else List.ofFn fun i : Fin start => defs[i.val]?
+
+def history (defs : Definitions) (start : Nat) (ts : List Raw) (i endPos : Nat) : History :=
+  (sourceBodies defs start ++ (ts.take i).map some ++
     List.replicate (endPos-(start+i)) none).toArray
 
 namespace Fixed
@@ -81,15 +85,18 @@ def span (s : Schedule) (start : Nat) :=
 
 -- Keep the exact source order. An unsupported proof or exhausted
 -- grant remains unknown, independently of any other assignment.
-def run (ds : Array Entry) (start count : Nat) (terms : List Raw) :
+def historyCost (defs : Definitions) (start stop : Nat) :=
+  stop + 2 + if defs.isEmpty then 0 else start
+
+def run (defs : Definitions) (ds : Array Entry) (start count : Nat) (terms : List Raw) :
     List Check → Nat → Option Bool
   | [],_ => some true
   | c::cs,fuel => do
-    guard (start < c.stop ∧ c.stop ≤ ds.size ∧ c.stop+2 ≤ fuel)
+    guard (start < c.stop ∧ c.stop ≤ ds.size ∧ historyCost defs start c.stop ≤ fuel)
     if refuted ds start c terms then return false
-    let past := history start terms (visible start count c) c.stop
-    let left ← (fixedAt ds past c (fuel-(c.stop+2))).toOption
-    run ds start count terms cs left
+    let past := history defs start terms (visible start count c) c.stop
+    let left ← (fixedAt ds past c (fuel-(historyCost defs start c.stop))).toOption
+    run defs ds start count terms cs left
 
 -- The wider fallback has no negative verdict. Successful checks
 -- in a history with one body survive every completion of that slot.
@@ -145,7 +152,7 @@ def attempt (s : Schedule) (start fuel : Nat) (cols : Columns) (sizes : List Nat
   let count := s.targets.length
   fun rank => do
     let terms ← read cols (ChoiceTape.unpack sizes rank)
-    run ds start count terms s.checks grant
+    run s.definitions ds start count terms s.checks grant
 
 def audit (s : Schedule) (start fuel : Nat) (cols : Columns) (sizes : List Nat) :=
   inspect (attempt s start fuel cols sizes) (List.range (ChoiceTape.count sizes))

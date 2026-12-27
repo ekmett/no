@@ -49,3 +49,18 @@ target/release/no-check --verify-proof "$d/graph" "$s"
 
 A trailing `depth_exhausted` means some paths still need more bits.
 The graph verifies one solution. The listing cannot establish uniqueness.
+
+The [Lean checker](../formal/README.md#lf-proofs-relative-to-declarations)
+can also build a plan from this file alone. It checks `oldSize` even
+though the solution uses seven.
+
+```sh
+lean=formal/.lake/build/bin/no-lean
+"$lean" --spine-proof "$s"
+"$lean" --spine-values "$d/graph" "$s"
+```
+
+Without the audit, Rust can choose `oldSize` for the red slip. The
+arithmetic plan can choose the literal `4`. Lean checks the named graph
+with `--verify-relative`, but the two spellings have different graphs.
+The record for `4` cannot stand in for `oldSize`.

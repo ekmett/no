@@ -44,7 +44,7 @@ theorem Target.displayed_binding {source path out : String} {ws : List Nat} {i s
       gs[i]? = some d.ty ∧ ts[i]? = some t ∧
       (∀ j, σ.globals (j+3) = if j < slot then s.decls[j]?.map LFRelative.Entry.ty else none) ∧
       (∀ j, σ.env.body (j+3) =
-        if start ≤ j ∧ j < slot then ts[j-start]? else none) ∧
+        if start ≤ j ∧ j < slot then ts[j-start]? else if j < start then s.definitions[j]? else none) ∧
       σ.formed d.ty = some .object ∧
       EventText.Subject.Replay.Has σ t d.ty u ∧ Usage.run u [] = some [] := by
   obtain ⟨gs,ts,pair,read,valid⟩ := p.displayed_answers shown
@@ -68,7 +68,7 @@ theorem Target.displayed_query {source path out : String} {ws : List Nat} {i : N
       gs[s.targets.length+i]? = some goal ∧ ts[s.targets.length+i]? = some t ∧
       (∀ j, σ.globals (j+3) = s.decls[j]?.map LFRelative.Entry.ty) ∧
       (∀ j, σ.env.body (j+3) =
-        if start ≤ j ∧ j < start+s.targets.length then ts[j-start]? else none) ∧
+        if start ≤ j ∧ j < start+s.targets.length then ts[j-start]? else if j < start then s.definitions[j]? else none) ∧
       Realizes σ q goal ∧ LFRelative.FormedObject σ goal ∧
       EventText.Subject.Replay.Has σ t goal u ∧ Usage.run u [] = some [] := by
   obtain ⟨gs,ts,pair,read,valid⟩ := p.displayed_answers shown
@@ -93,7 +93,7 @@ theorem Target.displayed_original {source path out : String} {ws : List Nat} {i 
       gs[s.targets.length+i]? = some goal ∧ ts[s.targets.length+i]? = some t ∧
       (∀ j, σ.globals (j+3) = s.decls[j]?.map LFRelative.Entry.ty) ∧
       (∀ j, σ.env.body (j+3) =
-        if start ≤ j ∧ j < start+s.targets.length then ts[j-start]? else none) ∧
+        if start ≤ j ∧ j < start+s.targets.length then ts[j-start]? else if j < start then s.definitions[j]? else none) ∧
       (q.arithmetic → LFRelative.Sequence.Computed σ q.goal goal) ∧
       LFRelative.FormedObject σ q.goal ∧ Eliminators.Forward σ.env q.goal goal ∧
       EventText.Subject.Replay.Has σ t goal u ∧

@@ -327,7 +327,7 @@ theorem accepted_fixed (mode : Mode) (obs : Observer) :
             ∀ a ∈ t.s.checks, ∃ u,
               EventText.Subject.Replay.Has
                 (LFRelative.Sequence.scope t.s.decls.toArray
-                  (LFSequencePlan.history t.start ts
+                  (LFSequencePlan.history t.s.definitions t.start ts
                     (LFSequencePlan.Fixed.visible t.start t.s.targets.length a) a.stop))
                 a.term a.goal u ∧ Usage.run u [] = some [])) := by
   apply reports t raw _ mode obs

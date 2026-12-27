@@ -63,19 +63,19 @@ theorem cleared (valid : Valid p.spec a) (chosen : Selected s.decls.toArray p.st
   obtain ⟨j,used,_,pos,sat⟩ := p.tested valid menu
   have same : used = tests := List.mem_singleton.mp (List.mem_of_getElem? pos)
   subst used
-  exact ⟨before,after,chosen.fixed (Nat.le_of_lt before) formed got sat⟩
+  exact ⟨before,after,chosen.fixed s.definitions (Nat.le_of_lt before) formed got sat⟩
 
 theorem answers (valid : Valid p.spec a) (got : p.opening a = some (gs,ts)) :
     Answers s p.start ts gs := by
   have chosen := p.selected valid got
-  refine ⟨p.order,p.bound,(p.opening_size got).2,p.assumed,?_,?_,p.cleared valid chosen,?_⟩
+  refine ⟨p.order,p.bound,(p.opening_size got).2,.inl p.noDefinitions,p.assumed,?_,?_,p.cleared valid chosen,?_⟩
   · intro i t before term
     obtain ⟨d,pos,ty⟩ := p.bindingNat i before
     refine ⟨d,pos,?_,?_⟩
     · rw [ty]; exact (p.opening_binding got before).1
     · rw [ty]; exact chosen.binding before term
   · intro j d le slot
-    exact p.trailing j d le slot _ (history_size chosen.size le)
+    exact p.trailing j d le slot _ (history_size s.definitions chosen.size le)
   · intro i q hit
     obtain ⟨closed,formed,row,tests,atRow,atTests,check⟩ := p.queries_ok i q hit
     obtain ⟨goal,body,j,t,elected,idx,pos,term⟩ := p.opening_query got hit

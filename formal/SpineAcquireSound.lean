@@ -86,6 +86,22 @@ theorem entry_total (ok : Reliable pull cursor) (start : cursor i bs.data.toList
 
 #print axioms entry_total
 
+-- No successful public decision can move to a different reader.
+-- This includes a service that rejects a later assignment or graph.
+theorem previous_route (ts : List String) (snap : ModuleSnapshot.Snapshot)
+    (old : (OpenLawRoute.decide snap).isSome ∨
+      (∃ t ∈ ts, ModuleFiles.otherDirective t) ∨
+      ("%query" ∉ ts ∧ "%check" ∉ ts ∧ ts.count "%synth" ≤ 1)) :
+    ModuleFiles.needsSnapshot ts snap = ts.contains "=" := by
+  by_cases eq : "=" ∈ ts
+  · rcases old with chosen|marked|⟨queries,checks,n⟩
+    · simp [ModuleFiles.needsSnapshot,eq,chosen]
+    · simp [ModuleFiles.needsSnapshot,eq,List.any_eq_true.mpr marked]
+    · simp [ModuleFiles.needsSnapshot,eq,queries,checks,show ts.count "%synth" < 2 by omega]
+  simp [ModuleFiles.needsSnapshot,eq]
+
+#print axioms previous_route
+
 -- A successful import walk contributes its exact list of sibling
 -- files. No identifying assumption about path metadata is needed.
 def Public (path : String) (bs : ByteArray) (load : ModuleFiles.Loader σ)
@@ -94,7 +110,7 @@ def Public (path : String) (bs : ByteArray) (load : ModuleFiles.Loader σ)
     if ModuleFiles.imported code then
       ∃ siblings main units, load raw code t = .ok (siblings,main,units) u ∧
         s = .modules (ModuleFiles.snapshot path raw siblings)
-    else t = u ∧ s = if (LFSyntax.tokens code).contains "=" then
+    else t = u ∧ s = if ModuleFiles.needsSnapshot (LFSyntax.tokens code) (ModuleFiles.snapshot path raw []) then
       .modules (ModuleFiles.snapshot path raw []) else .file path bs
 
 def acquire (path : String) (pull : Pull IO.Error σ) (load : ModuleFiles.Loader σ) :=
@@ -135,7 +151,7 @@ theorem selected (ok : Reliable pull cursor) (start : cursor i bs.data.toList)
           obtain ⟨siblings,main,units⟩ := tuple
           simp [EStateM.bind,EStateM.pure,lit,imp,files,source]
           grind
-      · by_cases defs : "=" ∈ LFSyntax.tokens code
+      · by_cases defs : ModuleFiles.needsSnapshot (LFSyntax.tokens code) (ModuleFiles.snapshot path raw [])
         · simp [EStateM.bind,EStateM.pure,lit,imp,defs,source]; grind
         · simp [EStateM.bind,EStateM.pure,lit,imp,defs,source,literal.2]; grind
 

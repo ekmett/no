@@ -3120,8 +3120,12 @@ decimal below `2^256` or the name of an earlier natural. For example,
 checking when the proof chooses seven. If you write
 `copy : nat = oldSize`, a graph that uses `copy` must preserve that
 reference. Other definition forms are outside this fragment.
-These definitions work with a supplied graph and its linked events.
-Source-only sequence plans currently exclude them.
+A source-only sequence plan checks these bodies before choosing any
+bindings. It can use them in a file with a query, a fixed `%check` or
+multiple `%synth` requests. A single `%synth` with definitions keeps
+its earlier module route. The arithmetic planner distinguishes an
+earlier name from its value. For example, a record choosing `4` cannot
+open a graph choosing `oldSize`, even if both pass relative checking.
 
 A supplied proof can apply `add` and `mul`, both of type
 `nat -o nat -o nat`. For example, `f = x => mul x 0` checks at

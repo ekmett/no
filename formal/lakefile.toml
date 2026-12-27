@@ -608,6 +608,7 @@ roots = [
   "OpenLawLabels",
   "OpenLawRelated",
   "OpenLawComparison",
+  "SpineFiles",
   "OpenLawComparisonSound",
   "OpenLawComparisonCaller",
   "OpenLawComparisonCallerSound",

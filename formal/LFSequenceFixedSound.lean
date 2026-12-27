@@ -5,15 +5,15 @@ import LFRelativeChainSound
 namespace No.LFSequencePlan.Fixed
 set_option autoImplicit false
 open LFRelative (Entry)
-open LFRelative.Sequence (Check Schedule FixedAt)
+open LFRelative.Sequence (Check Definitions Schedule FixedAt)
 open Explicit (Raw)
 
-variable {s : Schedule} {count : Nat} {terms : List Raw} {ds : Array Entry}
+variable {defs : Definitions} {s : Schedule} {count : Nat} {terms : List Raw} {ds : Array Entry}
   {checks : List Check} {start fuel j : Nat} {bs : List Bool}
 
-theorem run_ok (hit : run ds start count terms checks fuel = some true) :
+theorem run_ok (hit : run defs ds start count terms checks fuel = some true) :
     ∀ c ∈ checks, start < c.stop ∧ c.stop ≤ ds.size ∧
-      FixedAt ds (history start terms (visible start count c) c.stop) c := by
+      FixedAt ds (history defs start terms (visible start count c) c.stop) c := by
   induction checks generalizing fuel with
   | nil => simp
   | cons c cs ih =>
@@ -24,8 +24,8 @@ theorem run_ok (hit : run ds start count terms checks fuel = some true) :
     simp [Option.bind_eq_some_iff] at hit
     obtain ⟨left,typed,rest⟩ := hit
     rw [List.forall_mem_cons]
-    have accepted : LFRelative.Sequence.fixedAt ds (history start terms (visible start count c) c.stop) c
-        (fuel-(c.stop+2)) = .ok left := by
+    have accepted : LFRelative.Sequence.fixedAt ds (history defs start terms (visible start count c) c.stop) c
+        (fuel-(historyCost defs start c.stop)) = .ok left := by
       generalize LFRelative.Sequence.fixedAt .. = r at typed ⊢
       cases r <;> cases typed; rfl
     exact ⟨⟨inc.1,inc.2.1,(LFRelative.Sequence.fixedAt_ok accepted).2⟩, ih rest⟩
@@ -82,7 +82,7 @@ variable {sizes digits : List Nat} {cols : Columns}
 
 theorem mask_at (bounded : ChoiceTape.Within sizes digits) (sel : read cols digits = some terms) :
     (audit s start fuel cols sizes).bits[ChoiceTape.pack sizes digits]? =
-      some (run s.decls.toArray start s.targets.length terms s.checks
+      some (run s.definitions s.decls.toArray start s.targets.length terms s.checks
         (fuel / ChoiceTape.count sizes) == some true) := by
   obtain ⟨lt,eq⟩ := ChoiceTape.unpack_pack bounded
   rw [audit,(inspect_eq ..).1,List.getElem?_map,List.getElem?_range lt]
@@ -91,7 +91,7 @@ theorem mask_at (bounded : ChoiceTape.Within sizes digits) (sel : read cols digi
 theorem mask_ok (used : (audit s start fuel cols sizes).bits[ChoiceTape.pack sizes digits]? = some true)
     (bounded : ChoiceTape.Within sizes digits) (sel : read cols digits = some terms) :
     ∀ c ∈ s.checks, start < c.stop ∧ c.stop ≤ s.decls.length ∧
-      FixedAt s.decls.toArray (history start terms (visible start s.targets.length c) c.stop) c := by
+      FixedAt s.decls.toArray (history s.definitions start terms (visible start s.targets.length c) c.stop) c := by
   rw [mask_at bounded sel,Option.some.injEq,beq_iff_eq] at used
   simpa using run_ok used
 
@@ -176,7 +176,7 @@ theorem offered {n : Nat} (mem : (start,n) ∈ offers s.decls.toArray s.checks) 
   exact ⟨c,member,u,test_ok h,by assumption⟩
 
 -- Only a concrete mismatch can set a negative flag.
-theorem run_false (hit : run ds start count terms checks fuel = some false) :
+theorem run_false (hit : run defs ds start count terms checks fuel = some false) :
     ∃ c ∈ checks, ∃ slot n u, start ≤ slot ∧ terms[slot-start]? = some (.num n) ∧
       n < 2^256 ∧ Written ds slot c u ∧ u.holds n = false := by
   induction checks generalizing fuel with

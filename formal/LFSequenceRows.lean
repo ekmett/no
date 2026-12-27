@@ -376,7 +376,10 @@ def transportable (ds : Array Entry) (t : Raw) : Bool :=
     | _ => false)
 
 def checkedPins (s : Schedule) (start : Nat) (pins : Schema.Pins) (rows : List Row) :=
-  pinned pins rows || (redirects start pins rows &&
+  -- One-step normalization works only for opaque pin targets.
+  -- Otherwise use the checked chain of earlier bodies.
+  ((s.definitions.isEmpty || pins.toList.all fun pin =>
+    pin.all fun j => s.definitions[j-3]?.isNone) && pinned pins rows) || (redirects start pins rows &&
     let ds := s.decls.toArray
     s.queries.all fun q => q.arity != 0 || q.arithmetic || transportable ds q.goal)
 
@@ -721,6 +724,14 @@ def Tested (s : Schedule) (start : Nat) (rows : List Row) (tier : Tier)
       tier = .unary prior i (Fixed.oneMask s.decls.toArray s.checks start i grant row) ∧
       status = .incomplete
 
+-- The old header check suffices when no earlier name has a body.
+-- Otherwise replay the whole source prefix without any graph roots.
+def CheckedPrefix (s : Schedule) (start : Nat) : Prop :=
+  s.definitions.isEmpty ∨
+  ((∀ i t, s.definitions[i]? = some t → i < start) ∧
+   ∃ fuel left, LFRelative.Sequence.loop s.definitions .extended s.decls.toArray []
+     (s.decls.take start) [] #[] [] [] fuel = .ok ([],left))
+
 structure Problem (s : Schedule) where
   start : Nat
   rows : List Row
@@ -731,6 +742,7 @@ structure Problem (s : Schedule) where
     validate s.decls.toArray start (remaining s (start+s.targets.length)) fuel init = some (rem,pins) ∧
     pins.size ≤ s.targets.length ∧ checkedPins s start pins rows
   formed : (LFRelative.formation s.decls.toArray s.decls 0 LFRelative.allowance).isSome
+  source : CheckedPrefix s start
   checked : registered s start rows
   observed : Numerals.Verified s start rows
   templateCheck : confirmed s start rows

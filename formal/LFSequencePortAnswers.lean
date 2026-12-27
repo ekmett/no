@@ -200,7 +200,7 @@ private theorem sameHistory (p : Problem s)
     (drawn : Template.draw (table p.rows) js ds = some (gs,ts))
     (opened : choose p.rows js = some reps)
     (bound : i ≤ s.targets.length) (stop : Nat) :
-    history p.start ts i stop = history p.start reps i stop := by
+    history s.definitions p.start ts i stop = history s.definitions p.start reps i stop := by
   suffices ts.take i = reps.take i by rw [history,history,this]
   apply List.ext_getElem?
   intro k
@@ -241,10 +241,10 @@ private theorem query_term (p : Problem s)
     (proposed : (Site.mk s.decls.length c.actual false pattern).candidate s.decls.toArray
       p.start s.targets.length c.term c.spineFuel = some c.base) :
     InScope s.decls.length term ∧ ∃ u, Derives
-      (scope s.decls.toArray (history p.start reps s.targets.length s.decls.length))
+      (scope s.decls.toArray (history s.definitions p.start reps s.targets.length s.decls.length))
       term c.actual u ∧ Usage.run u [] = some [] := by
   have live : s.targets.length ≤ reps.length := by rw [(chosen_size opened).1,p.size]; omega
-  have size := history_size (start:=p.start) live p.bound
+  have size := history_size s.definitions (start:=p.start) live p.bound
   obtain ⟨ty,domain,ls,_,get,_,names,nums,guards,⟨v,l,r⟩⟩ :=
     offered_conditions p opened atRow digit slot proposed (Nat.le_refl _) rfl valid
   rw [← List.size_toArray] at get
@@ -262,7 +262,7 @@ theorem Problem.draw_answers (p : Problem s)
   obtain ⟨length,goals,reps,opened⟩ := representatives drawn
   have old := p.answers valid opened goals
   have installed := sameHistory p drawn opened (Nat.le_refl _)
-  refine ⟨p.order,p.bound,length.trans p.size,old.assumed,?_,?_,?_,?_⟩
+  refine ⟨p.order,p.bound,length.trans p.size,old.source,old.assumed,?_,?_,?_,?_⟩
   · intro i term before slot
     rw [unchanged p drawn opened before] at slot
     obtain ⟨d,decl,goal,proof⟩ := old.typed i term before slot

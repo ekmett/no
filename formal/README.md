@@ -1338,8 +1338,22 @@ The declaration consumes a slot and no event root.
 [`defined_multiple`](LFRelativeSequence.lean) and
 [`EventRoute.multiple`](LFRelativeJoint.lean) select linked replay
 before reading evidence. Event proofs bind the original source and
-graph. The source-only [sequence compiler](LFSequenceBuilder.lean)
-declines schedules containing these definitions.
+graph.
+
+For a file with a query, a fixed `%check` or multiple bindings, the
+[source-only compiler](LFSequenceBuilder.lean) checks the entire prefix
+before generating its menu. [`Answers.declared`](LFSequenceRowsSound.lean)
+recovers the judgment even for an unused body. Earlier names keep their
+declaration slots in every binding, fixed check and query. A nominal pin
+to a defined name uses the proof of conversion through the actual history.
+An arithmetic preimage can select a literal without identifying it with
+an earlier name that unfolds to that literal. Graph projection compares
+the selected terms as written.
+
+[`previous_route`](SpineAcquireSound.lean) preserves the module snapshot
+decision for single binding definitions and every prior service, even if
+that service later rejects a proof. Imports retain their original loader.
+Both file readers use [the same source selection](SpineFiles.lean).
 
 Each declaration, binding, fixed `%check` and query first uses the
 ordinary sort checker. If `x` is bound to `y` and `y` to `base`,
