@@ -1203,15 +1203,27 @@ Rust's `--steps`. Exceeding it leaves the judgment open.
 #### Several bindings in one graph
 
 A [sequence](LFRelativeSequence.lean) shares a single chronological
-namespace for declarations and goals. It ends in a goal and has at
-most 4,097 entries including that goal. The [reader](LFRelativeRoots.lean)
+namespace for declarations and synthesis goals. Without queries it
+requires at least two bindings and ends in one. With queries it can
+have any number of bindings, including zero. Count all declarations,
+bindings and queries toward the 4,097-entry limit. The [reader](LFRelativeRoots.lean)
 checks every `bind` against its own original addresses. The same term
 can occur at multiple roots. A later `def` for an earlier goal
 must reference the exact type and body addresses of that binding.
 [Authentication](LFRelativeRootsSound.lean) covers one postorder over
 all the roots and limits visibility at each declaration. The graph
-budget counts up to 16,384 lines including the bindings. Repeated
-root inspections share a separate 32,768 × 256 allowance.
+budget counts up to 16,384 lines including every `bind`, `query` and
+`check`. Repeated root inspections share a separate 32,768 × 256
+allowance.
+
+The reader collects `%query` fields in source order and resolves them
+against the completed signature. A query can refer to a later name.
+A synthesis binding still cannot. The ground fragment requires fully
+applied user names, including nested arguments and explicit braces
+at hidden positions. It excludes logical variables, omitted arguments,
+arithmetic, public markers and exhaustive enumeration. The graph must
+give the exact ground pattern immediately before the corresponding
+`check` roots.
 
 Only sequence rows enable lambda operands in [source types](LFRelativeSource.lean).
 A group of identifiers followed by `=>`, optionally introduced by `λ`,
@@ -1227,7 +1239,10 @@ for each lambda. Occurrences in an index consume no live resources.
 application work allowance across the entire sequence. Each term
 starts and ends with empty linear resources. [`Certificate.binding`](LFRelativeChainSound.lean)
 recovers the prefix before a chosen root, with transparent bodies
-exactly at the earlier checked goals.
+exactly at the earlier checked goals. [`Certificate.query`](LFRelativeChainSound.lean)
+recovers the root, flow and typed proof at each query position. Every
+query uses the same completed signature. Its answers add no names
+or assumptions.
 
 [Term checking](LFRelativeConversion.lean) keeps every successful
 one-layer comparison and its remaining allowance. After a completed
@@ -1832,12 +1847,12 @@ formal/.lake/build/bin/no-lean --verify-events "$d/rows" "$d/dag" "$p"
 ```
 
 The [event selector](LFRelativeJoint.lean) uses the source before
-interpreting the graph. For [several bindings](#several-bindings-in-one-graph),
+interpreting the graph. For [several bindings or ground queries](#several-bindings-in-one-graph),
 the same commands use [`NO-EVENTS-3`](../BACKEND.md#event-rows-for-several-bindings).
 A failed sequence check cannot fall back to a single goal. The host
 checks each term under the preceding definitions. `--verify-events`
 checks the canonical rows and an empty-to-empty usage run for every
-binding. The planner derives the [joint flow](LFRelativeJointFlow.lean)
+binding and query. The planner derives the [joint flow](LFRelativeJointFlow.lean)
 from the graph and source without reading rows.
 
 [`EventRoute.produced`](LFRelativeJointSound.lean) connects successful

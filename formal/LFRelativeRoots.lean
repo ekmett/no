@@ -1,9 +1,9 @@
 import LFRelativeSequence
 import LFRelativeGraph
 
-/- All bindings share the original postorder syntax table. A bind
-   records roots but does not occupy a syntax address. The current
-   source slot limits global visibility at every declaration row. -/
+/- Bindings and terminal queries share one postorder syntax table.
+   Neither kind of judgment occupies a syntax address. Only a bind
+   installs a name which can be referenced by a later definition. -/
 namespace No.LFRelative.Sequence
 set_option autoImplicit false
 open Explicit (Raw)
@@ -27,9 +27,14 @@ structure Buffer where
   known : {m : Std.HashMap Nat Root // ∀ (i : Nat) (r : Root), m[i]? = some r →
     r ∈ previous ∧ r.ordinal = i} := ⟨∅,by simp⟩
 
-def remember (st : Buffer) (r : Root) (more : List Nat) (left : Nat) : Buffer :=
-  ⟨st.graph,r::st.previous,more,left,st.known.val.insert r.ordinal r,by
+def remember (st : Buffer) (r : Root) (more : List Nat) (left : Nat) (install : Bool) : Buffer :=
+  ⟨st.graph,r::st.previous,more,left,
+    if install then st.known.val.insert r.ordinal r else st.known.val,by
     intro i p hit
+    split at hit
+    case isFalse =>
+      obtain ⟨mem,eq⟩ := st.known.property i p hit
+      exact ⟨List.mem_cons_of_mem _ mem,eq⟩
     rw [Std.HashMap.getElem?_insert] at hit
     split at hit
     next eq =>
@@ -46,6 +51,7 @@ structure Context where
   symbols : SymbolTable
   targets : Std.HashSet Nat
   entries : Array Entry
+  queries : Array Query
 
 def source (s : Schedule) : Source := ⟨s.decls,"",.universe,[]⟩
 
@@ -94,15 +100,46 @@ def node (ctx : Context) (st : Buffer) (i : Nat) (text : String) : Option State 
 def frontier (st : Buffer) :=
   (st.previous.head?.map Root.frontier).getD 0
 
+def finish (st : Buffer) (i a b : Nat) (goal : Raw) (binders : List String) :
+    Option Root := do
+  guard (st.graph.nodes.size = max (frontier st) (max (a+1) (b+1)))
+  guard (st.graph.inspect a = some (goal,binders))
+  let (term,tags) ← st.graph.inspect b
+  guard (consumeTags term tags = some [])
+  return ⟨i,a,b,term,st.graph.nodes.size⟩
+
 def close (ctx : Context) (st : Buffer) (i : Nat) (name : String) (a b : Nat) :
     Option Root := do
   let e ← ctx.entries[i]?
   guard (e.name = name ∧ LFSyntax.constantName name)
-  guard (st.graph.nodes.size = max (frontier st) (max (a+1) (b+1)))
-  guard (st.graph.inspect a = some (e.ty,e.binders))
-  let (term,tags) ← st.graph.inspect b
-  guard (consumeTags term tags = some [])
-  return ⟨i,a,b,term,st.graph.nodes.size⟩
+  finish st i a b e.ty e.binders
+
+def answer (ctx : Context) (st : Buffer) (i : Nat) (line : String) (a b : Nat) :
+    Option Root := do
+  guard (ctx.entries.size ≤ i)
+  let q ← ctx.queries[i-ctx.entries.size]?
+  guard (line = q.pattern)
+  finish st i a b q.goal []
+
+-- Parse an annotation and the immediately following check as one
+-- event. The physical line limit is checked before pairing.
+structure Item where
+  text : String
+  annotation : Option String := none
+
+def Item.lines (e : Item) :=
+  match e.annotation with
+  | none => [e.text]
+  | some name => [name,e.text]
+
+def items : List String → List Item → Option (List Item)
+  | [],rev => some rev.reverse
+  | line::more,rev =>
+    if line.startsWith "query " then
+      match more with
+      | [] => none
+      | check::rest => items rest (⟨check,some line⟩::rev)
+    else items more (⟨line,none⟩::rev)
 
 -- Inspection expands each root's binder tags. Charge its tree size
 -- before expansion, even for repeated references to a shared root.
@@ -112,35 +149,46 @@ private def cost (st : Buffer) (x : String) : Option Nat := do
 
 def debit (st : Buffer) (fields : List String) : Option Nat := do
   let count ← match fields with
-    | ["bind",_,a,b] | ["def","void",a,b] => do pure ((← cost st a) + (← cost st b))
+    | ["bind",_,a,b] | ["check",a,b] | ["def","void",a,b] => do pure ((← cost st a) + (← cost st b))
     | ["const",_,a] | ["def",_,a,_] => cost st a
     | _ => pure 0
   guard (count ≤ st.remaining)
   return st.remaining - count
 
-def step (ctx : Context) (st : Buffer) (text : String) : Option Buffer := do
+def step (ctx : Context) (st : Buffer) (item : Item) : Option Buffer := do
   let i::more := st.pending | failure
-  let left ← debit st (text.splitOn " ")
-  match text.splitOn " " with
-  | ["bind",name,a,b] =>
+  let fields := item.text.splitOn " "
+  let left ← debit st fields
+  match item.annotation,fields with
+  | none,["bind",name,a,b] =>
     let root ← close ctx st i name (← number a) (← number b)
-    return remember st root more left
-  | _ => return {st with graph := ← node ctx st i text, remaining := left}
+    return remember st root more left true
+  | some line,["check",a,b] =>
+    let root ← answer ctx st i line (← number a) (← number b)
+    return remember st root more left false
+  | none,_ =>
+    let g ← node ctx st (min i ctx.entries.size) item.text
+    return {st with graph := g, remaining := left}
+  | _,_ => failure
 
 def order (roots : List Root) :=
   roots.flatMap fun r => [r.goal+1,r.value+1]
 
 def context (s : Schedule) (symbols : SymbolTable) : Context :=
-  ⟨symbols,Std.HashSet.ofList s.targets,s.decls.toArray⟩
+  ⟨symbols,Std.HashSet.ofList s.targets,s.decls.toArray,s.queries.toArray⟩
 
 end Roots
 open Roots
 
 def readState (s : Schedule) (dag : String) : Option Buffer := do
   let lines ← EventText.tableBody "NO-LF-1" dag 262144
-  guard (lines.length ≤ 16384 ∧ 2 ≤ s.targets.length ∧ increasing 0 s.targets)
+  let pending := s.slots
+  let stop := s.decls.length
+  guard (lines.length ≤ 16384 ∧ (2 ≤ pending.length ∨ 0 < s.queries.length) ∧
+    increasing 0 pending ∧ s.targets.all (fun i => decide (i < stop)))
+  let events ← items lines []
   let symbols ← dictionary (source s)
-  let done ← lines.foldlM (step (context s symbols)) {pending := s.targets}
+  let done ← events.foldlM (step (context s symbols)) {pending}
   guard (done.pending = [] ∧ postorder done.graph.order (order done.previous.reverse))
   return done
 
@@ -170,6 +218,18 @@ def read (s : Schedule) (dag : String) : Option (List Root) :=
   let valid := fun op => (read s ("NO-LF-1\ntype\nconst a 0\n" ++ op ++
     " 1 1\nvar 0\nlam 3\nbind u 2 4\nbind v 2 4\n")).isSome
   return valid "arrow 1" && !valid "pi 1" && !valid "arrow w"
+
+-- Two query judgments may share both roots. Each needs its own
+-- adjacent annotation and check, even when the spelling is identical.
+#guard Id.run do
+  let some s := parse "a : type\nx : a\n%query a\n%query a\n" | return false
+  let start := "NO-LF-1\ntype\nconst a 0\nconst x 1\n"
+  let head := "query (a)\n"
+  let check := "check 1 2\n"
+  let valid := fun rest => (read s (start ++ rest)).isSome
+  return valid (head ++ check ++ head ++ check) &&
+    !valid (head ++ head ++ check ++ check) && !valid (head ++ check ++ check) &&
+    !valid (head ++ check ++ "query (x)\n" ++ check) && !valid (head ++ check ++ head)
 
 #print axioms read
 end No.LFRelative.Sequence

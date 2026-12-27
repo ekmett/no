@@ -2722,9 +2722,19 @@ sed 's/^pass : ticket home$/pass : ticket station/' "$s" > "$bad"
 [`--verify-closed`](#checking-a-closed-chain-of-definitions) rejects
 the original purchase example because `pay` and the values are opaque.
 The [relative checker](formal/README.md#lf-proofs-relative-to-declarations)
-accepts one file of explicit declarations ending in `%synth`.
-Imports, user definitions, data blocks and classes are outside this
-fragment.
+accepts a single file of explicit declarations with `%synth` goals,
+ground typed `%query` requests or both. Imports, user definitions,
+data blocks and classes are outside this fragment.
+
+Bindings see only preceding declarations. Queries see the completed
+signature, even when they occur earlier in the file. The graph must
+answer every query in encounter order, including repetitions.
+Each query uses fully applied global names. Nested applications are
+allowed, and hidden arguments must be written in braces. Holes,
+query variables, literals, arithmetic, `public` and `%query all`
+are outside this query fragment. An unsupported query cannot be
+dropped to verify just the bindings. See
+[checking two claims together](#checking-two-claims-together).
 
 A file can also contain several `%synth` goals. Lean checks every
 binding of the same graph in source order. Each earlier result has
@@ -3598,18 +3608,8 @@ queries, replay the result against that signature extended with the
 queries you intend to verify.
 
 If the signature contains a request such as `%synth pick : a`, the
-output includes its assignment before the claims. Suppose `x` and `y`
-both have type `a`, with `px : p x` and `py : p y`. A producer can
-offer either `px` or `py` for the first claim at `p pick`, then require
-`py` for the second. Both claims share one binding. Search can revisit
-the first proposal and the recipient's binding to return
-
-```
-pick = y
-%check py : (p pick)
-%check py : (p pick)
-```
-
+output includes its assignment before the claims. They must all
+agree on [the same binding](#checking-two-claims-together).
 The recipient uses its own imports and declarations. Bindings private
 to the producer do not appear in the result.
 
@@ -3664,6 +3664,72 @@ are supplied at execution.
 `compiled e c n` specializes the open claim to the constant value `n` and
 an unchanged history. Swapping the pushes in the first claim satisfies
 the corresponding behavioral property `agrees` but fails `compiled`.
+
+### Checking two claims together
+
+Suppose the recipient asks twice for evidence at `p pick`. The first
+proposal can use either `px` or `py`. The second requires `py`, so
+both claims need `pick = y`. The producer can use open queries to
+generate proposals. The recipient fixes the judgments to check.
+
+```sh
+d=$(mktemp -d)
+no=target/release/no
+check=target/release/no-check
+lean=formal/.lake/build/bin/no-lean
+cat > "$d/receiver.no" <<'NO'
+a : type
+x : a
+y : a
+p : a -> type
+px : p x
+py : p y
+%synth pick : a
+%query p pick
+%query p pick
+NO
+cat > "$d/both.no" <<'NO'
+%rule left : first (p pick) px
+%rule right : first (p pick) py
+%rule second : final (p pick) py
+%query first _ _
+%query final _ _
+NO
+"$no" --certify "$d/receiver.no" "$d/both.no" > "$d/claims"
+cat "$d/claims"
+```
+
+Search can revisit the first proposal and the binding to produce
+
+```
+pick = y
+%check py : (p pick)
+%check py : (p pick)
+```
+
+Compile the claims against the recipient. The graph shares the syntax
+of the two answers, but each occurrence needs its own check.
+
+```sh
+s="$d/receiver.no"
+"$check" --compile-proof "$d/claims" "$s" > "$d/graph"
+"$check" --verify-proof "$d/graph" "$s"
+"$lean" --verify-relative "$s" "$d/graph"
+"$check" --events "$d/graph" "$s" > "$d/rows"
+"$lean" --verify-events "$d/rows" "$d/graph" "$s"
+```
+
+Direct search with `"$no" --proof-graph "$s"` can choose either `x` or
+`y`, since it has no producer fixing the second answer. To attest to
+the particular public graph above, use the
+[Gold event verifier](proof/lean/README.md#checking-a-public-lf-graph)
+under the [Gold assumptions](SOUNDNESS.md#lf-typing-for-a-public-graph).
+
+```sh
+k=proof/lean/.lake/build/bin/no-lean-projection
+"$k" --prove-gold-events plain "$d/graph" "$s" "$d/rows" "$d/proof"
+"$k" --verify-gold-events plain "$d/graph" "$s" "$d/proof"
+```
 
 ## Refinement and behavioral quotients
 

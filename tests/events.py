@@ -365,6 +365,76 @@ def natural_telescopes(source):
     outside_fragment(offer(7))
 
 
+def terminal_queries():
+    def replay(text):
+        evidence.write_text(text)
+        graph = run(checker, "--compile-proof", evidence, source)
+        dag.write_text(graph)
+        run(checker, "--verify-proof", dag, source)
+        rows = run(checker, "--events", dag, source)
+        assert rows.startswith("NO-EVENTS-3\n") and rows == run(no, "--events", dag, source)
+        verify(source, rows)
+        return graph, rows
+
+    # Query slots follow every declaration. Each terminal uses a fresh
+    # grade scope even for one shared lambda or a repeated proof root.
+    declarations = ["a : type", "x : a", "y : a", "g : a -> type",
+                    "f : (a -o a) -o g x", "t : (a -> a) -o g x", "%synth chosen : a"]
+    query = "%query g chosen"
+    source.write_text("\n".join(declarations[:-1] + [query, declarations[-1], query, query]))
+    direct = "%check f (z => z) : g chosen\n"
+    other = "%check t (z => z) : g chosen\n"
+    graph, rows = replay("chosen = x\n" + direct + other + other)
+    assert graph.count("\nlam ") == 1 and rows.count("\nread 0\n") == 1
+    checks = [line.split()[1:] for line in graph.splitlines() if line.startswith("check ")]
+    roots = [list(map(int, line.split()[1:])) for line in rows.splitlines()
+             if line.startswith("root ")]
+    assert len(roots) == 1 + len(checks) == 4 and checks[1] == checks[2]
+    for i, ((slot, goal, term, _), (ty, body)) in enumerate(zip(roots[1:], checks), 1):
+        assert (slot, goal, term) == (len(declarations) + i, int(ty) + 1, int(body) + 1)
+    for field in (0, 3):
+        stale = roots[-1].copy()
+        assert stale[field] != roots[-2][field]
+        stale[field] = roots[-2][field]
+        reject(rows.rsplit("root ", 1)[0] + "root " + " ".join(map(str, stale)) + "\n")
+    reject_graph(rows, graph.replace("query (g (chosen))", "query (g (x))", 1))
+    reject_graph(rows, change(graph, "check", 1, lambda _: roots[0][1] - 1))
+    reject_graph(rows, graph.replace("const f ", "const other::f ", 1))
+    reject_graph(rows, graph.replace("const x ", "const y ", 1))
+
+    # A different well-typed proof at a different graph address cannot
+    # reuse the last flow. Its own occurrence stream still verifies.
+    changed, new = replay("chosen = x\n" + direct + other + direct)
+    assert changed != graph and new != rows
+    reject(rows)
+
+    # The graph itself identifies a public constant. Two legal graphs
+    # can have identical root offsets and identical usage.
+    source.write_text("a : type\nx : a\ny : a\n%query a")
+    x, first = replay("%check x : a")
+    y, second = replay("%check y : a")
+    assert x != y and first == second
+
+    source.write_text("a : type\nx : a\np : {0 i : a}. type\npx : p {x}\n%query p {x}")
+    replay("%check px : p {x}")
+    source.write_text(source.read_text().replace("%query p {x}", "%query p"))
+    outside_fragment("%check px : p {x}")
+    for arg in ("_", "public x"):
+        source.write_text("a : type\nx : a\np : a -> type\npx : p x\n%query p " + arg)
+        outside_fragment("%check px : p x")
+    source.write_text("a : type\nf : a -> a\np : (a -> a) -> type\npf : p f\n%query p f")
+    outside_fragment("%check pf : p f")
+
+    # Terminal replay permits a long spine of checked proof arguments.
+    # Occurrence projection still requires ordinary syntax depth.
+    source.write_text("a : type\nx : a\nf : a -o a\n%query a")
+    n = 300
+    dag.write_text("NO-LF-1\ntype\nconst a 0\narrow 1 1 1\nconst f 2\nconst x 1\n" +
+                   "".join(f"app 3 {i}\n" for i in range(4, 4+n)) + f"query (a)\ncheck 1 {4+n}\n")
+    run(checker, "--verify-proof", dag, source)
+    run(checker, "--events", dag, source, reject=True)
+
+
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
     evidence, dag, table = (root / name for name in ("text", "graph", "events"))
@@ -373,6 +443,7 @@ with tempfile.TemporaryDirectory() as tmp:
         trace(source, run(no, "--proof", source))
 
     source = root / "goal.no"
+    terminal_queries()
     # Graph sharing does not share usage: this lambda appears once in
     # the syntax table, under a different grade at each binding.
     def shared(left, right):

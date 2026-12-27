@@ -53,7 +53,7 @@ p=examples/apply.no
 "$check" --verify-events "$d/rows" "$d/graph" "$p"
 ```
 
-For a single `%synth`, both event commands accept opaque declarations
+For a single `%synth` without queries, both event commands accept opaque declarations
 and self-contained [`%data` blocks](#constructors-and-generated-cases).
 They resolve the graph's constants against the source
 signature and check that the canonical graph names the original goal.
@@ -66,7 +66,7 @@ nondependent linear or unrestricted arrows, products `A & B`, sums
 function can take a quantified type or an [indexed type](#natural-indices)
 such as `vec n a` as its argument.
 
-For [several bindings](#event-rows-for-several-bindings), the same commands use `NO-EVENTS-3`.
+For [several bindings or ground queries](#event-rows-for-several-bindings), the same commands use `NO-EVENTS-3`.
 Regenerate older tables with `--events`. Each line after
 `NO-EVENTS-2` has seven fields.
 
@@ -173,8 +173,10 @@ Equivalence with Rust's parser, interning and traversal remains open.
 For a [sequence of relative LF goals](LF.md#checking-a-proof-relative-to-declarations),
 use the same commands on the whole graph. The [Rust LF kernel](src/core/linked_events.rs)
 checks each supplied body before later declarations can use it.
-`NO-EVENTS-3` records one usage flow per binding in source order.
-Each occurrence of shared syntax pays for its own use.
+`NO-EVENTS-3` records one usage flow per binding, followed by one per
+ground query. Queries use the completed signature in encounter order,
+regardless of where they were written. Each occurrence of shared
+syntax pays for its own use.
 
 | Row | Meaning |
 | --- | --- |
@@ -184,12 +186,14 @@ Each occurrence of shared syntax pays for its own use.
 | `arg 0 child`, `arg 2 child` | Erased or unrestricted argument. |
 | `bind 1 child` | Discharge a linear binder. |
 | `seq left right` | Use the function and then its argument. |
-| `root slot goal term flow` | Finish one binding at its original source and graph positions. |
+| `root slot goal term flow` | Finish one binding or query at its original graph positions. |
 
 Rows start at one after the header, including every `root` row.
-Children and `flow` are earlier row numbers. The source slot counts
-all declarations and goals starting at one. `goal` and `term` are
-the two graph offsets on the original `bind` line plus one. The table
+Children and `flow` are earlier row numbers. Binding slots count
+declarations and bindings starting at one. With `n` such entries,
+the first query has slot `n+1`, the next `n+2`, and so on. These slots
+identify answers without adding globals. `goal` and `term` are the
+two graph offsets on the original `bind` or `check` line plus one. The table
 ends with a newline. `--verify-events` checks the exact rows against
 the source and graph.
 
@@ -524,10 +528,10 @@ takes the original rows directly. The commands also interoperate with
 plan from the graph and source and reports the graph-specific LF claim.
 Both modes retain the [sampling and binding assumptions](SOUNDNESS.md#lf-typing-for-a-public-graph).
 
-For [several bindings](#event-rows-for-several-bindings), the host checks
+For [several bindings or ground queries](#event-rows-for-several-bindings), the host checks
 the declarations and supplied terms in order. The arithmetic plan
 combines the usage flows in a [balanced tree](formal/LFRelativeJointFlow.lean).
-Each binding must discharge its own linear obligations. The public frame
+Each binding and query must discharge its own linear obligations. The public frame
 includes the graph and the full extracted source code, even unused
 declarations. Direct replay can succeed when the plan exceeds its limits.
 

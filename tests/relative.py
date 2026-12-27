@@ -71,6 +71,46 @@ with tempfile.TemporaryDirectory() as tmp:
         lines[lines.index(row):lines.index(row)+1] = [replacement] if replacement else []
         return "\n".join(lines) + "\n"
 
+    # Queries see the completed signature, even when written before
+    # the bindings they mention. Moving them preserves encounter order.
+    def final_queries():
+        declarations = "a : type\ny : a\nf : a -o a\np : {0 i : a}. type\npy : p {f y}\n"
+        first, second = "%synth first : a\n", "%synth second : a\n"
+        left, right = "%query p {f first}\n", "%query p {f second}\n"
+        interleaved = declarations + left + first + right + second + left
+        source.write_text(interleaved)
+        verify(interleaved, run(no, "--proof-graph", source))
+
+        # These two definitions have identical bodies. All the answers
+        # use py, but the written goals distinguish first and second.
+        text = ("first = y\nsecond = y\n%check py : p {f first}\n"
+                "%check py : p {f second}\n%check py : p {f first}\n")
+        graph = bindings(interleaved, text)
+        ids = roots(graph)
+        assert ids["first"] == ids["second"]
+        ordered = declarations + first + second
+        verify(ordered + left + right + left, graph)
+        verify(ordered + right + left + left, graph, reject=True)
+        lines = graph.splitlines(keepends=True)
+        checks = [i for i, line in enumerate(lines) if line.startswith("check ")]
+        a, b, c = checks
+        assert lines[a] == lines[c] != lines[b]
+        assert lines[a].split()[2] == lines[b].split()[2]
+        # Both target nodes already exist. Mutate the final occurrence
+        # without introducing a forward reference or a dead graph node.
+        for offset in (-1, 0):
+            edited = lines.copy()
+            edited[c + offset] = lines[b + offset]
+            verify(interleaved, "".join(edited), reject=True)
+        verify(interleaved, "".join(lines[:c - 1]), reject=True)
+        prefix = bindings(ordered, "first = y\nsecond = y\n")
+        verify(ordered + left, prefix, reject=True)
+        # Inferring an omitted index is outside this reader. Do not
+        # fall back to accepting only the bindings in that case either.
+        verify(ordered + "%query p\n", prefix, reject=True)
+
+    final_queries()
+
     # A lambda in a source index is checked at the product exposed
     # by the preceding arguments. Its application tags remain exact.
     indexed = """a : type

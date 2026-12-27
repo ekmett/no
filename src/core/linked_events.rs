@@ -1,6 +1,6 @@
 //! Chronological usage occurrences for a self-contained sequence of
-//! explicit synthesis bindings. The full LF checker establishes each
-//! judgment before its definition is available to the next declaration.
+//! explicit bindings and ground queries. Bindings enter the signature
+//! only after checking. Queries use the completed signature.
 use super::{evidence, grade, lookup, Id, Kernel, Modules, Node, Parser, Qty, Stream, TYPE};
 use crate::lf::{Binder, MAX_CHECK_DEPTH, NAT};
 use crate::lf_parse::{Binding, Certificate, Input, Request};
@@ -27,6 +27,25 @@ impl Tape<'_> {
         writeln!(self.stream, "{args}")
             .map_err(|_| format!("expected linked event {}", self.rows))?;
         Ok(self.rows)
+    }
+
+    fn root(
+        &mut self,
+        k: &mut Kernel,
+        graph: &evidence::Graph,
+        globals: &HashSet<Id>,
+        slot: usize,
+        ty: Id,
+        term: Id,
+    ) -> Result<(), String> {
+        let goal = graph.index(ty).ok_or("missing linked goal")? + 1;
+        let body = graph.index(term).ok_or("missing linked body")? + 1;
+        bounded(k, term, globals)?;
+        let mark = k.mark();
+        let (flow, _) = self.occurrence(k, term, Some(ty), &mut vec![])?;
+        k.discard_failed(mark);
+        self.row(k, format_args!("root {slot} {goal} {body} {flow}"))?;
+        Ok(())
     }
 
     // Revisit each occurrence, not just each syntax ID. The only types
@@ -120,6 +139,49 @@ struct Surface<'a> {
 }
 
 impl Surface<'_> {
+    // Search mode stores names as symbols. Resolve the written ground
+    // query against the final signature, without inference or reduction.
+    // Its canonical root must agree with the checked answer below.
+    fn ground(&mut self, k: &mut Kernel, t: Id, depth: usize) -> Result<Id, String> {
+        let (goal, ty) = self.spine(k, t, depth)?;
+        if matches!(k.node(ty), Node::Pi(..)) {
+            return Err("expected a saturated linked query head".into());
+        }
+        Ok(goal)
+    }
+
+    fn spine(&mut self, k: &mut Kernel, t: Id, depth: usize) -> Result<(Id, Id), String> {
+        if depth > MAX_CHECK_DEPTH || *self.left == 0 {
+            return Err("linked query too large".into());
+        }
+        *self.left -= 1;
+        k.tick()?;
+        match k.node(t) {
+            Node::Symbol(_) => {
+                let name = k.spelling(t).ok_or("expected linked query name")?;
+                let id = k.lookup(name)?;
+                if !self.globals.contains(&id)
+                    || matches!(name, "nat" | "int" | "void" | "of_nat" | "public")
+                {
+                    return Err("expected a declared linked query name".into());
+                }
+                Ok((id, k.constant_type(id)))
+            }
+            Node::App(f, x) => {
+                let (f, ty) = self.spine(k, f, depth + 1)?;
+                let Node::Pi(_, _, rest, binder) = k.node(ty) else {
+                    return Err("linked query exceeds written parameters".into());
+                };
+                if self.written.contains(&t) != (binder == Binder::Implicit) {
+                    return Err("linked query argument visibility mismatch".into());
+                }
+                let x = self.ground(k, x, depth + 1)?;
+                Ok((k.push(Node::App(f, x)), rest))
+            }
+            _ => Err("expected a ground named query".into()),
+        }
+    }
+
     fn explicit(
         &mut self,
         k: &mut Kernel,
@@ -203,10 +265,12 @@ pub(super) fn run(
         || dag.lines().skip(1).count() > 16384
         || !dag.ends_with('\n')
         || parser.tokens.iter().any(|t| {
-            t.public_marker || t.text == "=" || (t.text.starts_with('%') && t.text != "%synth")
+            t.public_marker
+                || t.text == "="
+                || (t.text.starts_with('%') && !matches!(t.text.as_str(), "%synth" | "%query"))
         })
     {
-        return Err("expected a bounded sequence of explicit LF bindings".into());
+        return Err("expected bounded explicit LF bindings or ground queries".into());
     }
     let body = dag
         .strip_prefix(evidence::HEADER)
@@ -235,10 +299,14 @@ pub(super) fn run(
     let mut slot = 0usize;
     let mut last = false;
     while !parser.peek().is_empty() {
-        slot += 1;
-        if slot > 4097 {
+        if slot + parser.pending_search.len() >= 4097 {
             return Err("too many linked declarations".into());
         }
+        if parser.peek() == "%query" {
+            parser.declaration(&mut k, None)?;
+            continue;
+        }
+        slot += 1;
         let line = parser.tokens[parser.at].line;
         last = parser.eat("%synth");
         let name = parser.constant_name()?;
@@ -263,14 +331,14 @@ pub(super) fn run(
                 line,
             };
             let term = proof.assignment(&mut k, &name, ty, b.request)?;
-            let graph = proof.graph.as_ref().unwrap();
-            let goal = graph.index(ty).ok_or("missing linked goal")? + 1;
-            let body = graph.index(term).ok_or("missing linked body")? + 1;
-            bounded(&mut k, term, &globals)?;
-            let mark = k.mark();
-            let (flow, _) = tape.occurrence(&mut k, term, Some(ty), &mut vec![])?;
-            k.discard_failed(mark);
-            tape.row(&mut k, format_args!("root {slot} {goal} {body} {flow}"))?;
+            tape.root(
+                &mut k,
+                proof.graph.as_ref().unwrap(),
+                &globals,
+                slot,
+                ty,
+                term,
+            )?;
             parser.finish(&mut k, &b, term, "replayed")?;
         } else {
             k.classify(ty)?;
@@ -278,7 +346,48 @@ pub(super) fn run(
         }
         globals.insert(k.lookup(&name)?);
     }
-    if proof.total < 2 || !last || proof.graph.unwrap().text != dag {
+    if parser.pending_search.is_empty() && (proof.total < 2 || !last) {
+        return Err("expected linked LF bindings".into());
+    }
+    // As in whole-source replay, names in queries resolve after all
+    // definitions have been installed, regardless of source position.
+    let mut goals = Vec::new();
+    for &(_, raw, _) in &parser.pending_search {
+        let goal = Surface {
+            globals: &globals,
+            written: &parser.written,
+            locals: Vec::new(),
+            left: &mut left,
+        }
+        .ground(&mut k, raw, 1)?;
+        goals.push(goal);
+    }
+    parser.lower_search(&mut k)?;
+    if goals.len() != parser.program.queries.len() {
+        return Err("wrong linked query count".into());
+    }
+    for (expected, q) in goals.into_iter().zip(&parser.program.queries) {
+        if !q.typed(&k)
+            || q.all
+            || !q.public_positions().is_empty()
+            || !q.inputs().is_empty()
+            || !q.setup.is_empty()
+            || q.constants().next().is_some()
+        {
+            return Err("expected a ground typed linked query".into());
+        }
+        let (goal, term) = proof.query(&mut k, q)?;
+        let graph = proof.graph.as_mut().unwrap();
+        if graph.index(goal) != Some(graph.root(&mut k, expected)?) {
+            return Err("linked query changed its written goal".into());
+        }
+        // A terminal proof can pass ordinary replay at greater depth
+        // than a binding. Require the binding limit before recursion.
+        graph.root(&mut k, term)?;
+        slot += 1;
+        tape.root(&mut k, graph, &globals, slot, goal, term)?;
+    }
+    if proof.graph.unwrap().text != dag {
         return Err("noncanonical or mismatched linked LF graph".into());
     }
     match tape.stream {

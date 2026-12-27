@@ -1466,11 +1466,50 @@ def linked_events():
         proof.unlink()
 
 
+def certified_events():
+    receiver, producer, rows = (root / name for name in ("receiver.no", "both.no", "rows"))
+    base = ("a : type\nx : a\ny : a\np : a -> type\npx : p x\npy : p y\n"
+            "%synth pick : a\n")
+    query = "%query p pick\n"
+    receiver.write_text(base + query + query)
+    producer.write_text("%rule left : first (p pick) px\n%rule right : first (p pick) py\n"
+                        "%rule second : final (p pick) py\n%query first _ _\n%query final _ _\n")
+    # The second proposal requires the first claim and the shared
+    # receiver binding to agree on y. Keep both checked occurrences.
+    term.write_bytes(run(no, "--certify", receiver, producer))
+    dag.write_bytes(run(check, "--compile-proof", term, receiver))
+    run(check, "--verify-proof", dag, receiver)
+    run(lean, "--verify-relative", receiver, dag)
+    rows.write_bytes(run(check, "--events", dag, receiver))
+    for tool in (check, lean):
+        run(tool, "--verify-events", rows, dag, receiver)
+    run(projection, "--prove-gold-events", "plain", dag, receiver, rows, proof)
+    rows.unlink()
+    public = run(lean, "--event-plan", dag, receiver)
+    plan.write_bytes(public)
+    run(gold, "verify", "plain", plan, proof)
+    plan.unlink()
+    args = ("--verify-gold-events", "plain", dag, receiver, proof)
+    run(projection, *args)
+
+    # With one occurrence removed, the shorter graph is independently
+    # valid. It must not inherit the proof for the repeated request.
+    receiver.write_text(base + query)
+    lines = dag.read_bytes().splitlines(keepends=True)
+    assert lines[-4:-2] == lines[-2:]
+    dag.write_bytes(b"".join(lines[:-2]))
+    run(check, "--verify-proof", dag, receiver)
+    run(lean, "--verify-relative", receiver, dag)
+    assert run(lean, "--event-plan", dag, receiver) != public
+    run(projection, *args, reject=True)
+
+
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
     plan, term, dag, proof = (root / name for name in ("plan", "term", "graph", "proof"))
     event_proofs()
     linked_events()
+    certified_events()
 
 
 def permutation_law(source):

@@ -2796,7 +2796,11 @@ impl Certificate<'_> {
         Ok(term)
     }
 
-    fn query(&mut self, k: &mut Kernel, q: &crate::frontend::Query) -> Result<(), GraphError> {
+    fn query(
+        &mut self,
+        k: &mut Kernel,
+        q: &crate::frontend::Query,
+    ) -> Result<(Id, Id), GraphError> {
         let (goal, term, inputs) = match &mut self.input {
             Input::Text(proof) => query_evidence(proof, ClaimMode::Text, k, q)?,
             Input::Explicit(reader) => {
@@ -2812,7 +2816,7 @@ impl Certificate<'_> {
             write_query(g, k, q, goal, term, inputs)?;
         }
         self.total += 1;
-        Ok(())
+        Ok((goal, term))
     }
 }
 

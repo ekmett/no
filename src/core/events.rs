@@ -2,7 +2,7 @@
 //! natural indices and erased motives.
 //! The checked source supplies the goal and the types of constants. The DAG
 //! supplies syntax only. No LF proof-term checker runs to justify a v2 event.
-//! The separate v3 route below projects chronological kernel-checked bindings.
+//! The separate v3 route projects kernel-checked bindings and ground queries.
 //!
 //! A row is (rule, code, environment, type, left, right, footprint).
 //! Addresses start at one, with zero denoting absence. Code points into the
@@ -1076,12 +1076,13 @@ pub fn run(
     budget: usize,
 ) -> Result<String, String> {
     let mut parser = Parser::new(source)?;
-    if parser
-        .tokens
-        .iter()
-        .filter(|t| t.text == "%synth")
-        .nth(1)
-        .is_some()
+    if parser.has_queries()
+        || parser
+            .tokens
+            .iter()
+            .filter(|t| t.text == "%synth")
+            .nth(1)
+            .is_some()
     {
         return linked::run(modules, parser, source, dag, events, budget);
     }

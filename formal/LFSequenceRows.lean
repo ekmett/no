@@ -219,6 +219,7 @@ def Problem.sizes {s : Schedule} (p : Problem s) := p.reduced.sizes
 def Problem.tests {s : Schedule} (p : Problem s) := p.reduced.tests
 
 def compile (s : Schedule) (frame : Nat) : Option (Problem s) := do
+  guard s.queries.isEmpty
   let start ← s.targets.head?
   guard (s.targets = List.range' start (s.decls.length-start))
   let ⟨left,formed⟩ ← (LFRelative.formation s.decls.toArray s.decls 0 LFRelative.allowance).attach

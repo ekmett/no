@@ -9,16 +9,20 @@ open EventText (number postorder)
 open EventText.Subject (State Declaration Symbol)
 open Roots
 
-variable {s : Schedule} {table : SymbolTable} {st out : Buffer} {text dag name : String}
+variable {s : Schedule} {table : SymbolTable} {st out : Buffer} {text dag name : String} {item : Item}
   {i a b : Nat} {sym : Symbol} {r : Root} {d : Declaration} {next : State}
 
 -- The two submitted addresses are checked before the next source
 -- slot is opened. Binder visibility is part of the original goal.
-structure Bound (s : Schedule) (st : Buffer) (text : String) (r : Root) : Prop where
+structure Bound (s : Schedule) (st : Buffer) (item : Item) (r : Root) : Prop where
   due : ∃ rest, st.pending = r.ordinal :: rest
-  exact : ∃ e : Entry, s.decls[r.ordinal]? = some e ∧
-    text.splitOn " " = ["bind",e.name,toString r.goal,toString r.value] ∧
-    st.graph.inspect r.goal = some (e.ty,e.binders)
+  exact : (∃ e : Entry, s.decls[r.ordinal]? = some e ∧ item.annotation = none ∧
+    item.text.splitOn " " = ["bind",e.name,toString r.goal,toString r.value] ∧
+    st.graph.inspect r.goal = some (e.ty,e.binders)) ∨
+    (∃ q : Query, s.decls.length ≤ r.ordinal ∧ s.queries[r.ordinal-s.decls.length]? = some q ∧
+      item.annotation = some q.pattern ∧
+      item.text.splitOn " " = ["check",toString r.goal,toString r.value] ∧
+      st.graph.inspect r.goal = some (q.goal,[]))
   body : ∃ tags, st.graph.inspect r.value = some (r.term,tags) ∧ consumeTags r.term tags = some []
   size : r.frontier = st.graph.nodes.size
   boundary : r.frontier = max (frontier st) (max (r.goal+1) (r.value+1))
@@ -35,7 +39,7 @@ structure Registered (s : Schedule) (table : SymbolTable) (st : Buffer)
     (text : String) (d : Declaration) : Prop where
   address : d.address = st.graph.nodes.size
   symbol : table[d.name]? = some d.symbol
-  active : ∃ i rest, st.pending = i::rest ∧ ∀ j, d.symbol.head = .atom (j+3) → j < i
+  active : ∃ i rest, st.pending = i::rest ∧ ∀ j, d.symbol.head = .atom (j+3) → j < min i s.decls.length
   metadata : d.info = []
   earlier : d.atTy < d.address
   checked : st.graph.inspect d.atTy = some (d.symbol.ty,d.symbol.binders)
@@ -46,43 +50,64 @@ private theorem digits (num : number text = some i) : text = toString i := by
   exact num.2.2
 
 private theorem closed {more : List Nat} {x y : String}
-    (due : st.pending = i :: more) (row : text.splitOn " " = ["bind",name,x,y])
+    (due : st.pending = i :: more) (mark : item.annotation = none)
+    (row : item.text.splitOn " " = ["bind",name,x,y])
     (ax : number x = some a) (by' : number y = some b)
     (hit : close (context s table) st i name a b = some r) :
-    r.ordinal = i ∧ Bound s st text r := by
-  simp [close,context,guard,Option.bind_eq_some_iff] at hit
+    r.ordinal = i ∧ Bound s st item r := by
+  simp [close,finish,context,guard,Option.bind_eq_some_iff] at hit
   obtain ⟨e,here,⟨rfl,_⟩,lim,root,t,tags,val,check,rfl⟩ := hit
-  exact ⟨rfl,⟨more,due⟩,⟨e,here,by simp [row,digits ax,digits by'],root⟩,
+  exact ⟨rfl,⟨more,due⟩,.inl ⟨e,here,mark,by simp [row,digits ax,digits by'],root⟩,
     ⟨tags,val,check⟩,rfl,by simpa using lim⟩
 
-private theorem change (hit : step (context s table) st text = some out) :
-    (∃ i more r, st.pending = i::more ∧ r.ordinal = i ∧ Bound s st text r ∧
-      ∃ left, out = remember st r more left) ∨
-    (∃ i more g, st.pending = i::more ∧ node (context s table) st i text = some g ∧
+private theorem answered {more : List Nat} {line x y : String}
+    (due : st.pending = i :: more) (mark : item.annotation = some line)
+    (row : item.text.splitOn " " = ["check",x,y])
+    (ax : number x = some a) (by' : number y = some b)
+    (hit : answer (context s table) st i line a b = some r) :
+    r.ordinal = i ∧ Bound s st item r := by
+  simp [answer,finish,context,guard,Option.bind_eq_some_iff] at hit
+  obtain ⟨late,q,here,rfl,lim,root,t,tags,val,check,rfl⟩ := hit
+  exact ⟨rfl,⟨more,due⟩,.inr ⟨q,late,here,mark,by simp [row,digits ax,digits by'],root⟩,
+    ⟨tags,val,check⟩,rfl,by simpa using lim⟩
+
+private theorem change (hit : step (context s table) st item = some out) :
+    (∃ i more r, st.pending = i::more ∧ r.ordinal = i ∧ Bound s st item r ∧
+      ∃ left, out = remember st r more left item.annotation.isNone) ∨
+    (∃ i more g, st.pending = i::more ∧ item.annotation = none ∧
+      node (context s table) st (min i s.decls.length) item.text = some g ∧
       ∃ left, out = {st with graph := g, remaining := left}) := by
   unfold step at hit
   split at hit <;> try contradiction
   rename_i i more due
   obtain ⟨left,_,hit⟩ := Option.bind_eq_some_iff.mp hit
   split at hit
-  · rename_i name x y row
+  · rename_i name x y mark row
     obtain ⟨a,ax,hit⟩ := Option.bind_eq_some_iff.mp hit
     obtain ⟨b,by',hit⟩ := Option.bind_eq_some_iff.mp hit
     obtain ⟨r,made,done⟩ := Option.bind_eq_some_iff.mp hit
-    have h := closed due row ax by' made
-    exact .inl ⟨_,_,r,due,h.1,h.2,left,(Option.some.inj done).symm⟩
-  · obtain ⟨g,read,done⟩ := Option.bind_eq_some_iff.mp hit
-    exact .inr ⟨_,_,g,due,read,left,(Option.some.inj done).symm⟩
+    have h := closed due mark row ax by' made
+    exact .inl ⟨_,_,r,due,h.1,h.2,left,by rw [mark]; exact (Option.some.inj done).symm⟩
+  · rename_i line x y mark row
+    obtain ⟨a,ax,hit⟩ := Option.bind_eq_some_iff.mp hit
+    obtain ⟨b,by',hit⟩ := Option.bind_eq_some_iff.mp hit
+    obtain ⟨r,made,done⟩ := Option.bind_eq_some_iff.mp hit
+    have h := answered due mark row ax by' made
+    exact .inl ⟨_,_,r,due,h.1,h.2,left,by rw [mark]; exact (Option.some.inj done).symm⟩
+  · rename_i mark _
+    obtain ⟨g,read,done⟩ := Option.bind_eq_some_iff.mp hit
+    exact .inr ⟨_,_,g,due,mark,by simpa [context] using read,left,(Option.some.inj done).symm⟩
+  · contradiction
 
 private def indices (st : Buffer) := st.previous.reverse.map Root.ordinal ++ st.pending
 
-private theorem indices_step (hit : step (context s table) st text = some out) :
+private theorem indices_step (hit : step (context s table) st item = some out) :
     indices out = indices st := by
-  rcases change hit with ⟨i,more,r,due,eq,_,_,rfl⟩|⟨_,_,_,_,_,_,rfl⟩
+  rcases change hit with ⟨i,more,r,due,eq,_,_,rfl⟩|⟨_,_,_,_,_,_,_,rfl⟩
   · simp [indices,due,eq,remember]
   rfl
 
-private theorem indices_fold {lines : List String}
+private theorem indices_fold {lines : List Item}
     (ok : lines.foldlM (step (context s table)) st = some out) :
     indices out = indices st := by
   induction lines generalizing st with
@@ -92,12 +117,41 @@ private theorem indices_fold {lines : List String}
     exact (ih more).trans (indices_step one)
 
 theorem read_slots {roots : List Root} (ok : read s dag = some roots) :
-    roots.map Root.ordinal = s.targets := by
+    roots.map Root.ordinal = s.slots := by
   obtain ⟨v,ready,rfl⟩ := Option.map_eq_some_iff.mp ok
   simp [readState,guard,Option.bind_eq_some_iff] at ready
-  obtain ⟨lines,_,_,table,_,hit,empty,_⟩ := ready
+  obtain ⟨lines,_,_,events,_,table,_,hit,empty,_⟩ := ready
   simpa [indices,empty] using indices_fold hit
 
+
+-- Completing a query records its proof in the postorder but never
+-- installs a source binding, even when several queries share a root.
+theorem readState_no_query (hit : readState s dag = some out)
+    (late : s.decls.length ≤ i) : out.known.val[i]? = none := by
+  have keep (rows : List Item) (b : Buffer) (symbols : SymbolTable) (empty : b.known.val[i]? = none)
+      (run : rows.foldlM (step (context s symbols)) b = some out) :
+      out.known.val[i]? = none := by
+    induction rows generalizing b with
+    | nil => cases run; exact empty
+    | cons item rest ih =>
+      obtain ⟨mid,single,tail⟩ := Option.bind_eq_some_iff.mp run
+      apply ih _ _ tail
+      rcases change single with ⟨_,_,_,_,_,bound,_,rfl⟩ | ⟨_,_,_,_,_,_,_,rfl⟩
+      · rcases bound.exact with ⟨e,slot,plain,_⟩ | ⟨_,_,_,mark,_⟩
+        · have lt := (List.getElem?_eq_some_iff.mp slot).choose
+          simp only [remember,plain,Option.isNone_none,if_true,Std.HashMap.getElem?_insert]
+          split
+          · rename_i eq
+            have := beq_iff_eq.mp eq
+            omega
+          exact empty
+        · simpa [remember,mark] using empty
+      exact empty
+  simp [readState,guard,Option.bind_eq_some_iff] at hit
+  obtain ⟨_,_,_,events,_,symbols,_,run,_⟩ := hit
+  exact keep events {pending := s.slots} symbols (by simp) run
+
+#print axioms readState_no_query
 
 private theorem extra_def {deps : List Nat}
     (ok : extra (context s table) st sym name a (some b) = some deps) :
@@ -126,7 +180,7 @@ private theorem declared {body : Option Nat} {more : List Nat}
     (row : text.splitOn " " = match body with
       | none => ["const",name,toString a]
       | some n => ["def",name,toString a,toString n])
-    (ok : declare (context s table) st i text name a body = some next) :
+    (ok : declare (context s table) st (min i s.decls.length) text name a body = some next) :
     next.nodes.size = st.graph.nodes.size+1 ∧
     ∃ d, next.decls = d::st.graph.decls ∧ Registered s table st text d := by
   unfold declare at ok
@@ -151,7 +205,7 @@ private theorem declared {body : Option Nat} {more : List Nat}
     simpa [ordinary,h,context,Std.HashSet.contains_iff_mem] using dep.1.2
 
 private theorem added {more : List Nat} (due : st.pending = i::more)
-    (ok : node (context s table) st i text = some next) :
+    (ok : node (context s table) st (min i s.decls.length) text = some next) :
     next.nodes.size = st.graph.nodes.size+1 ∧
       (next.decls = st.graph.decls ∨
        ∃ d, next.decls = d::st.graph.decls ∧ Registered s table st text d) := by
@@ -169,7 +223,7 @@ private theorem added {more : List Nat} (due : st.pending = i::more)
     exact ⟨size,.inl same⟩
 
 
-variable {lines : List String}
+variable {lines : List Item}
 
 private theorem prefix_scan
     (run : lines.foldlM (step (context s table)) st = some out) :
@@ -181,7 +235,7 @@ private theorem prefix_scan
   | cons text lines ih =>
     obtain ⟨v,one,rest⟩ := Option.bind_eq_some_iff.mp run
     obtain ⟨pre,count⟩ := ih rest
-    rcases change one with ⟨i,xs,r,_,_,_,_,rfl⟩|⟨i,xs,g,due,h,_,rfl⟩
+    rcases change one with ⟨i,xs,r,_,_,_,_,rfl⟩|⟨i,xs,g,due,_,h,_,rfl⟩
     · refine ⟨List.IsPrefix.trans ?_ pre,?_⟩
       · simp [remember]
       · simp only [remember,List.length_cons] at count ⊢; omega
@@ -190,7 +244,7 @@ private theorem prefix_scan
 
 -- Locate each accepted item in the input, with its actual reader
 -- state immediately before that line and the later suffix still open.
-private theorem origin {P : Buffer → Prop} {Q : Buffer → String → Prop}
+private theorem origin {P : Buffer → Prop} {Q : Buffer → Item → Prop}
     (first : Buffer) (run : lines.foldlM (step (context s table)) first = some out)
     (each : ∀ u v line, step (context s table) u line = some v →
       P v → P u ∨ Q u line) (present : P out) :
@@ -207,19 +261,19 @@ private theorem origin {P : Buffer → Prop} {Q : Buffer → String → Prop}
       · exact .inr ⟨[],x,xs,first,rfl,rfl,run,hit⟩
     · exact .inr ⟨x::pre,line,more,u,by simp [eq],Option.bind_eq_some_iff.mpr ⟨v,h,before⟩,after,ok⟩
 
-structure AtLine (s : Schedule) (table : SymbolTable) (lines : List String)
-    (roots : List Root) (st : Buffer) (text : String) : Prop where
+structure AtLine (s : Schedule) (table : SymbolTable) (lines : List Item)
+    (roots : List Root) (st : Buffer) (text : Item) : Prop where
   before : ∃ pre more, lines = pre ++ text::more ∧
-    pre.foldlM (step (context s table)) {pending := s.targets} = some st ∧
+    pre.foldlM (step (context s table)) {pending := s.slots} = some st ∧
     pre.length = st.graph.nodes.size + st.previous.length
   prior : st.previous.reverse <+: roots
-  slots : st.previous.reverse.map Root.ordinal ++ st.pending = s.targets
+  slots : st.previous.reverse.map Root.ordinal ++ st.pending = s.slots
 
-private theorem located {P : Buffer → Prop} {Q : Buffer → String → Prop}
-    (run : lines.foldlM (step (context s table)) {pending := s.targets} = some out)
+private theorem located {P : Buffer → Prop} {Q : Buffer → Item → Prop}
+    (run : lines.foldlM (step (context s table)) {pending := s.slots} = some out)
     (each : ∀ u v line, step (context s table) u line = some v →
       P v → P u ∨ Q u line)
-    (absent : ¬ P {pending := s.targets}) (present : P out) :
+    (absent : ¬ P {pending := s.slots}) (present : P out) :
     ∃ u line, AtLine s table lines out.previous.reverse u line ∧ Q u line := by
   obtain ⟨pre,line,more,u,eq,before,after,hit⟩ :=
     (origin _ run each present).resolve_left absent
@@ -229,58 +283,114 @@ private theorem located {P : Buffer → Prop} {Q : Buffer → String → Prop}
 
 
 private theorem bound_at
-    (run : lines.foldlM (step (context s table)) {pending := s.targets} = some out)
+    (run : lines.foldlM (step (context s table)) {pending := s.slots} = some out)
     (mem : r ∈ out.previous.reverse) :
     ∃ st text, AtLine s table lines out.previous.reverse st text ∧ Bound s st text r := by
   apply located (P := fun b => r ∈ b.previous) run _ (by simp) (List.mem_reverse.mp mem)
   intro u v line h member
-  rcases change h with ⟨_,_,_,_,_,row,_,rfl⟩|⟨_,_,_,_,_,_,rfl⟩
+  rcases change h with ⟨_,_,_,_,_,row,_,rfl⟩|⟨_,_,_,_,_,_,_,rfl⟩
   · rcases List.mem_cons.mp member with rfl|old
     · exact .inr row
     exact .inl old
   exact .inl member
 
 private theorem registered_at
-    (run : lines.foldlM (step (context s table)) {pending := s.targets} = some out)
+    (run : lines.foldlM (step (context s table)) {pending := s.slots} = some out)
     (mem : d ∈ out.graph.decls) :
-    ∃ st text, AtLine s table lines out.previous.reverse st text ∧ Registered s table st text d := by
+    ∃ st text, AtLine s table lines out.previous.reverse st text ∧ text.annotation = none ∧ Registered s table st text.text d := by
   apply located (P := fun b => d ∈ b.graph.decls) run _ (by simp) mem
   intro u v line h member
-  rcases change h with ⟨_,_,_,_,_,_,_,rfl⟩|⟨_,_,g,due,read,_,rfl⟩
+  rcases change h with ⟨_,_,_,_,_,_,_,rfl⟩|⟨_,_,g,due,plain,read,_,rfl⟩
   · exact .inl member
   change d ∈ g.decls at member
   rcases (added due read).2 with eq|⟨_,eq,facts⟩
   · rw [eq] at member; exact .inl member
   rw [eq] at member
   rcases List.mem_cons.mp member with rfl|old
-  · exact .inr facts
+  · exact .inr ⟨plain,facts⟩
   exact .inl old
 
+-- Render each annotated event back to its two physical lines,
+-- in particular without permitting intervening syntax rows.
+private theorem original {raw : List String} {rev : List Item}
+    (hit : items raw rev = some lines) :
+    lines.flatMap Item.lines = rev.reverse.flatMap Item.lines ++ raw := by
+  induction raw,rev using items.induct with
+  | case1 rev => simp [items] at hit; simp [← hit]
+  | case2 line rev yes => simp [items,yes] at hit
+  | case3 line rev yes check rest ih =>
+    rw [items,if_pos yes] at hit
+    simpa only [List.reverse_cons,List.flatMap_append,List.flatMap_singleton,List.append_assoc,
+      Item.lines,List.cons_append,List.nil_append] using ih hit
+  | case4 line more rev no ih =>
+    have step : items more (⟨line,none⟩::rev) = some lines := by
+      cases more <;> rw [items,if_neg no] at hit <;> exact hit
+    simpa only [List.reverse_cons,List.flatMap_append,List.flatMap_singleton,List.append_assoc,
+      Item.lines,List.cons_append,List.nil_append] using ih step
+
 structure Authenticated (s : Schedule) (dag : String) (roots : List Root) : Prop where
-  slots : roots.map Root.ordinal = s.targets
-  many : 2 ≤ roots.length
-  rows : ∃ lines table st,
-    EventText.tableBody "NO-LF-1" dag 262144 = some lines ∧ lines.length ≤ 16384 ∧
-    dictionary (source s) = some table ∧
-    lines.foldlM (step (context s table)) {pending := s.targets} = some st ∧
+  slots : roots.map Root.ordinal = s.slots
+  some : roots ≠ []
+  rows : ∃ raw lines table st,
+    EventText.tableBody "NO-LF-1" dag 262144 = .some raw ∧ raw.length ≤ 16384 ∧
+    items raw [] = .some lines ∧ lines.flatMap Item.lines = raw ∧
+    dictionary (source s) = .some table ∧
+    lines.foldlM (step (context s table)) {pending := s.slots} = .some st ∧
     st.previous.reverse = roots ∧ st.pending = [] ∧
     st.graph.nodes.size + roots.length = lines.length ∧
     postorder st.graph.order (order roots) ∧
-    (∀ r ∈ roots, ∃ prior text, AtLine s table lines roots prior text ∧ Bound s prior text r) ∧
-    (∀ d ∈ st.graph.decls, ∃ prior text, AtLine s table lines roots prior text ∧
-      Registered s table prior text d)
+    (∀ r ∈ roots, ∃ prior item, AtLine s table lines roots prior item ∧ Bound s prior item r) ∧
+    (∀ d ∈ st.graph.decls, ∃ prior item, AtLine s table lines roots prior item ∧
+      item.annotation = none ∧ Registered s table prior item.text d)
 
 theorem authenticated {roots : List Root} (ok : read s dag = some roots) :
     Authenticated s dag roots := by
   have slots := read_slots ok
   obtain ⟨v,ready,rfl⟩ := Option.map_eq_some_iff.mp ok
   simp [readState,guard,Option.bind_eq_some_iff] at ready
-  obtain ⟨lines,input,⟨size,many,_⟩,table,known,hit,empty,schedule⟩ := ready
-  refine ⟨slots,?_,lines,table,v,input,size,known,hit,rfl,empty,?_,schedule,fun _ => bound_at hit,
-    fun _ => registered_at hit⟩
-  · simpa [← slots] using many
+  obtain ⟨raw,input,⟨size,many,_⟩,lines,paired,table,known,hit,empty,schedule⟩ := ready
+  refine ⟨slots,?_,raw,lines,table,v,input,size,paired,by simpa using original paired,
+    known,hit,rfl,empty,?_,schedule,fun _ => bound_at hit,fun _ => registered_at hit⟩
+  · intro absent
+    rw [absent] at slots
+    rcases many with count | queries
+    · simp [←slots] at count
+    · simp [Schedule.slots] at slots
+      simp_all
   · simpa using (prefix_scan hit).2
 
+-- A terminal query is checked in place. Recover the exact adjacent
+-- lines and both inspected nodes at this query's position.
+theorem Authenticated.answer {roots : List Root} {q : Query}
+    (auth : Authenticated s dag roots) (requested : s.queries[i]? = .some q) :
+    ∃ r ∈ roots, r.ordinal = s.decls.length + i ∧
+    ∃ raw pre check post st tags,
+      EventText.tableBody "NO-LF-1" dag 262144 = .some raw ∧
+      raw = pre ++ q.pattern :: check :: post ∧
+      check.splitOn " " = ["check",toString r.goal,toString r.value] ∧
+      (st : Buffer).graph.inspect r.goal = .some (q.goal,[]) ∧
+      st.graph.inspect r.value = .some (r.term,tags) ∧ consumeTags r.term tags = .some [] := by
+  have present : s.decls.length + i ∈ roots.map Root.ordinal := by
+    rw [auth.slots,Schedule.slots]
+    apply List.mem_append_right
+    have lt := (List.getElem?_eq_some_iff.mp requested).choose
+    simp [List.mem_range',lt]
+  obtain ⟨r,mem,slot⟩ := List.mem_map.mp present
+  obtain ⟨raw,lines,table,st,input,_,_,same,_,_,_,_,_,_,all,_⟩ := auth.rows
+  obtain ⟨prior,item,atLine,bound⟩ := all r mem
+  obtain ⟨pre,post,eq,_⟩ := atLine.before
+  obtain ⟨tags,val,rest⟩ := bound.body
+  rcases bound.exact with ⟨e,hit,_⟩ | ⟨q',_,hit,annotation,check,goal⟩
+  · have := (List.getElem?_eq_some_iff.mp hit).choose
+    omega
+  rw [slot,Nat.add_sub_cancel_left] at hit
+  cases Option.some.inj (requested.symm.trans hit)
+  refine ⟨r,mem,slot,raw,pre.flatMap Item.lines,item.text,post.flatMap Item.lines,prior,tags,
+    input,?_,check,goal,val,rest⟩
+  rw [←same,eq,List.flatMap_append,List.flatMap_cons]
+  simp [Item.lines,annotation]
+
+#print axioms Authenticated.answer
 
 -- The declaration index is a mixed source slot. It need not equal
 -- the graph address occupied by a const or def row.
@@ -290,7 +400,7 @@ theorem Registered.at_user (known : dictionary (source s) = some table)
     s.decls[slot]? = some ⟨d.name,d.symbol.ty,d.symbol.binders⟩ ∧
     ∃ i more, st.pending = i::more ∧ slot < i := by
   obtain ⟨i,more,h,lt⟩ := row.active
-  refine ⟨?_,i,more,h,lt slot head⟩
+  refine ⟨?_,i,more,h,Nat.lt_of_lt_of_le (lt slot head) (Nat.min_le_left ..)⟩
   have mem := (LFRelative.lookup_iff known _ _).mp row.symbol
   rcases List.mem_append.mp mem with base|user
   · simp [builtinSymbols,intTy,voidTy,widen] at base

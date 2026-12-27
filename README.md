@@ -242,6 +242,11 @@ For [exchange](examples/exchange.no), `--verify-gold-spine` uses the
 source and proof alone to check that **some term** inhabits the type.
 Either argument order works.
 
+Try `no --proof examples/projector.lno` for [several linked choices](examples/projector.lno).
+The attic needs a VGA adapter the speaker left at home. No can
+revisit the room choice. The [walkthrough](proof/lean/README.md#an-adapter-for-the-talk)
+shows how the hall and studio both satisfy one public plan.
+
 For [transpose](examples/transpose.no), the plan depends
 on **the term No found**. Lean checks its dimensions and linear matrix
 use. [Element order](LF.md#element-order-in-transpose) also requires
