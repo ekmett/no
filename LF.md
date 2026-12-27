@@ -3472,22 +3472,49 @@ EOF
 no-check --verify-proof "$d/claims.no" "$d/expected.no"
 ```
 
-The checker validates the supplied signature once. Each query needs a
-ground answer that passes this independent check. When the solver cannot
-print a candidate or the checker rejects it, search continues with the
-remaining choices. The command prints claims only after all queries
-succeed. Use the same trusted signature when replaying the printed claims.
-The verifier supplies the source trees independently and leaves the code
-and observations open.
+Each producer query needs a ground answer that the independent
+checker accepts. If a candidate cannot be printed or fails checking,
+search continues with the remaining choices. Only a complete success
+produces output.
 
-For a query-only producer, `--steps N` gives each query its own search
-allowance. The independent checker has a separate allowance of `N` steps
-for preparing the signature and checking every proposal, including those
-it rejects. Exhausting either allowance stops the run.
+The trusted signature can also supply the expected queries, as in
+`expected.no` above. The claims must then match those queries in
+order, using the same rules as `no-check --verify-proof`. A single
+proof cannot establish `%query all`. If the signature contains no
+queries, replay the result against that signature extended with the
+queries you intend to verify.
+
+If the signature contains a request such as `%synth pick : a`, the
+output includes its assignment before the claims. Suppose `x` and `y`
+both have type `a`, with `px : p x` and `py : p y`. A producer can
+offer either `px` or `py` for the first claim at `p pick`, then require
+`py` for the second. Both claims share one binding. Search can revisit
+the first proposal and the recipient's binding to return
+
+```
+pick = y
+%check py : (p pick)
+%check py : (p pick)
+```
+
+The recipient uses its own imports and declarations. Bindings private
+to the producer do not appear in the result.
+
+When the producer only asks queries and the recipient has no requests,
+`--steps N` gives each query its own search allowance. The independent
+checker has a separate allowance of `N` steps for preparing the
+signature and checking all proposals, including rejected ones.
+
+A producer binding, a recipient binding or an expected query in the
+signature puts the complete sequence on one search path. The walk then
+shares a step budget across the producer's choices, recipient bindings,
+checks and retries. A path can yield before finishing, so a different
+proposal can supply a checked answer. Exhausting the budget leaves
+the search inconclusive.
 
 The solver checks that the whole search call is ground, including any
-arguments before the goal and evidence. Only the last two arguments are
-printed. Each has its own depth limit of 128, counting the term root at
+arguments before the goal and evidence. Only the last two arguments
+enter each `%check`. Each has its own depth limit of 128, counting the term root at
 zero. If search finishes without a checked answer, the command reports
 the first rejection, such as `certificate too deep`, or
 `no ground certificate found` if there was no proposal.

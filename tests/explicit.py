@@ -2741,6 +2741,77 @@ a : p [0,1,1] [-0,of_nat 1,of_nat 1] [-1,-1,-1]
     source.write_text(header + law)
     run(no, source)
 
+    # All generated claims must hold under one set of recipient bindings.
+    # The first query can choose x or y, the second forces y.
+    def recipient_bindings():
+        signature = root / "receiver.no"
+        expected = root / "statement.no"
+        producer = root / "propose.no"
+        emit = ("--certify", signature, producer)
+        library = "a : type\nx : a\ny : a\np : a -> type\npx : p x\npy : p y\n"
+        bind = "%synth pick : a\n"
+        query = "%query p pick\n"
+        first = "%rule left : first (p pick) px\n%rule right : first (p pick) py\n"
+        last = "%rule require : last (p pick) py\n"
+        calls = "%query first _ _\n%query last _ _\n"
+        request = first + last + calls
+        signature.write_text(library + bind)
+        expected.write_text(library + bind + query * 2)
+        producer.write_text(request)
+        text = run(no, *emit)
+        graph = compile_proof(expected, text)
+        assert graph == compile_proof(expected, "pick = y\n%check py : p pick\n%check py : p pick\n")
+        verify(expected, replace(text, "pick = y", "pick = x"), reject=True)
+
+        # Supplied receiver queries constrain the ordered proof as well.
+        signature.write_text(expected.read_text())
+        assert compile_proof(signature, run(no, *emit)) == graph
+        run(no, *emit, "--steps", "1", reject=True)
+        producer.write_text(first.splitlines()[0] + "\n" + last + calls)
+        run(no, *emit, reject=True)
+        producer.write_text(last + "%query last _ _\n")
+        run(no, *emit, reject=True)
+        signature.write_text(library + bind + "%query p x\n")
+        run(no, *emit, reject=True)
+        signature.write_text(library + bind + "%query all p pick\n")
+        run(no, *emit, reject=True)
+        signature.write_text(library + bind + "%synth later : p pick\n" + query)
+        compile_proof(signature, run(no, *emit))
+
+        # Even a fixed recipient can require a particular query.
+        signature.write_text(library + "%query p y\n")
+        producer.write_text("%rule x : result (p x) px\n%rule y : result (p y) py\n%query result _ _\n")
+        compile_proof(signature, run(no, *emit))
+        producer.write_text("%rule x : result (p x) px\n%query result _ _\n")
+        run(no, *emit, reject=True)
+
+        # A typed producer can use different declarations of the same
+        # names. Only the emitted applications cross into the receiver.
+        signature.write_text(library + bind + query)
+        producer.write_text("symbol : type\npick : symbol\np : symbol -> type\npy : p pick\n"
+                            "send : (0 t : type) -> (0 v : t) -> type\n"
+                            "ok : send (p pick) py\n%query send _ _\n")
+        compile_proof(signature, run(no, *emit))
+        producer.write_text("private : nat\n%rule bad : test (p pick) private\n%query test _ _\n")
+        run(no, *emit, reject=True)
+
+        # A producer binding of the same name has its own constraints.
+        # Neither it nor its declarations can enter the recipient proof.
+        (root / "offered.no").write_text(library)
+        signature.write_text("%import offered\n%open offered\n" + bind + query * 2)
+        producer.write_text("tag : type\nred : tag\nblue : tag\nseen : tag -> type\n"
+                            "only : seen blue\n%synth pick : tag\nok : seen pick = only\n" + request)
+        compile_proof(signature, run(no, *emit))
+
+        # Rejected readback and recursive branches leave their siblings live.
+        signature.write_text(library + bind + query)
+        producer.write_text("%rule loop : spin A B -> spin A B\n"
+                            "%rule stuck : spin A B -> last A B\n"
+                            "%rule unreadable : last nat [1]\n" + last + "%query last _ _\n")
+        compile_proof(signature, run(no, *emit))
+
+    recipient_bindings()
+
     # A local derivation can justify a reversed read history under its
     # own clauses. The independent compiler theorem must reject it.
     compiler = examples / "compiler.no"
@@ -2759,6 +2830,7 @@ a : p [0,1,1] [-0,of_nat 1,of_nat 1] [-1,-1,-1]
 """)
     claims = run(no, "--certify", compiler, producer)
     compile_proof(source, claims)
+    compile_proof(source, run(no, "--certify", source, producer))
     verify(source, claims.replace("push_op 20 (push_op 22", "push_op 22 (push_op 20"), reject=True)
     verify(source, claims.replace("load_op 1", "load_op 3"), reject=True)
     verify(source, claims.replace("fetch 1", "fetch 3"), reject=True)

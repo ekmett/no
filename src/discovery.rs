@@ -147,6 +147,7 @@ pub fn run(
 }
 
 struct Evaluation<'a> {
+    receiver: Option<Receiver<'a>>,
     output: &'a Output,
     graph: Option<&'a mut dyn FnMut() -> Result<crate::lf_parse::CheckedStatement, String>>,
 }
@@ -168,7 +169,11 @@ pub fn entry<'a>(
     discover(
         input,
         k,
-        Some(Evaluation { output, graph }),
+        Some(Evaluation {
+            output,
+            graph,
+            receiver: None,
+        }),
         jit,
         verbose,
         depth,
@@ -235,6 +240,7 @@ pub fn publish(
         request,
         Some(Evaluation {
             output: &graph,
+            receiver: None,
             graph: None,
         }),
         false,
@@ -248,7 +254,7 @@ pub fn publish(
 
 fn drive(
     mut request: crate::lf_parse::Synthesis<'_>,
-    task: Option<Evaluation<'_>>,
+    mut task: Option<Evaluation<'_>>,
     jit: bool,
     depth: Option<Depth>,
     budget: usize,
@@ -256,6 +262,7 @@ fn drive(
     all_queries: bool,
 ) -> Result<Option<String>, String> {
     let answers_for = task.as_ref().map(|t| t.output);
+    let mut verifier = task.as_mut().and_then(|task| task.receiver.take());
     let mut graph = task
         .and_then(|task| task.graph)
         .map(|build| build())
@@ -276,16 +283,6 @@ fn drive(
         request.remaining().min(budget)
     } else {
         budget
-    };
-    let mut verifier = if let Output::Certify(path) = output {
-        let source = Modules::read_source(path)?;
-        Some(Verifier::new(
-            &Modules::load(path, &source)?,
-            &source,
-            budget,
-        )?)
-    } else {
-        None
     };
     let header = if graph.is_some() {
         crate::lf_parse::CheckedStatement::GRAPH_HEADER.to_owned()
@@ -336,14 +333,14 @@ fn drive(
                     if let (Some(table), Some(claim)) = (&census, &result) {
                         key = Some(table.key(k, &program.queries[0], claim)?);
                     }
-                    if let (Some(checker), Some(claims)) = (&mut verifier, &result) {
-                        let start = k.available_steps();
-                        let mut left = start;
-                        let checked = checker.check(claims, &mut left);
-                        k.charge(start - left);
-                        checked?;
-                    }
-                    if ordinary && !matches!(output, Output::Proof(_)) {
+                    if let (Output::Certify(_), Some(claims)) = (output, &result) {
+                        let receiver =
+                            verifier.as_mut().ok_or("missing certification signature")?;
+                        reply = receiver.verify(k, claims, d, p)?;
+                        if reply.is_none() {
+                            return Ok(None);
+                        }
+                    } else if ordinary && !matches!(output, Output::Proof(_)) {
                         reply = result.clone();
                     }
                     Ok(result)
@@ -621,29 +618,111 @@ pub fn short_problem(input: &mut Parser, k: &mut Kernel, mode: Export) -> Result
     }
 }
 
-// Only candidate text enters this separate signature. Mixed entries
-// check a sequence against the walk's remaining budget. Independent
-// queries can check one proposal at a time against a shared allowance.
-struct Verifier {
+// Only claim text may cross from the producer into the recipient.
+// Its checked declaration prefix persists across attempts.
+pub struct Verifier {
     kernel: Kernel,
-    scope: crate::lf_parse::Scope,
+    source: Parser,
+}
+
+enum Receiver<'a> {
+    Fixed(&'a mut Verifier),
+    Open(Box<crate::lf_parse::Synthesis<'a>>),
+}
+
+impl Receiver<'_> {
+    fn verify(
+        &mut self,
+        k: &mut Kernel,
+        claims: &str,
+        d: &mut Decoder,
+        p: &mut Pool,
+    ) -> Result<Option<String>, String> {
+        match self {
+            Self::Fixed(verifier) => {
+                let start = k.available_steps();
+                let mut left = start;
+                let checked = verifier.check(claims, &mut left);
+                k.charge(start - left);
+                checked?;
+                Ok(Some(claims.to_owned()))
+            }
+            Self::Open(cursor) => {
+                // Transfer the gross balance. A receiver choice can change
+                // the watchdog reserve, including on a rejected trial.
+                let start = k.remaining_steps();
+                let mut left = start;
+                let result = cursor.receive(
+                    &mut left,
+                    start - k.available_steps(),
+                    claims,
+                    |k, source, request| {
+                        d.progressive = matches!(request, Request::Synthesize(_));
+                        fill(k, source, request, Depth::default(), d, p)
+                    },
+                );
+                d.restore_slice(k);
+                k.charge(start - left);
+                match result? {
+                    Some(Attempt::Accepted(text)) => Ok(Some(text)),
+                    Some(Attempt::Rejected(reason)) => Err(reason),
+                    None => Ok(None),
+                }
+            }
+        }
+    }
 }
 
 impl Verifier {
+    pub fn load(path: &str, fuel: usize) -> Result<Self, String> {
+        let signature = Modules::read_source(path)?;
+        Self::new(&Modules::load(path, &signature)?, &signature, fuel)
+    }
+
     fn new(modules: &Modules, signature: &str, fuel: usize) -> Result<Self, String> {
         let mut kernel = Kernel::new(fuel);
         let mut source = parser(signature)?;
         modules.prepare(&mut source, &mut kernel)?;
-        run(&mut source, &mut kernel, false, None)?;
-        Ok(Self {
-            kernel,
-            scope: source.scope.clone(),
-        })
+        Ok(Self { kernel, source })
+    }
+
+    pub fn discover(
+        &mut self,
+        input: &mut Parser,
+        k: &mut Kernel,
+        output: &Output,
+        jit: bool,
+        budget: usize,
+    ) -> Result<Option<String>, String> {
+        let receiver = self.source.certification(&mut self.kernel)?;
+        let producer = if receiver.is_some() {
+            input.certification(k)?
+        } else {
+            input.synthesis(k, false)?
+        };
+        let Some(producer) = producer else {
+            // No bindings or receiver queries link the proposals. The
+            // ordinary query solver can check each candidate directly.
+            return Ok(None);
+        };
+        let (receiver, budget) = match receiver {
+            Some(cursor) => {
+                let budget = budget.min(cursor.remaining());
+                (Receiver::Open(Box::new(cursor)), budget)
+            }
+            None => (Receiver::Fixed(self), budget),
+        };
+        let task = Evaluation {
+            output,
+            graph: None,
+            receiver: Some(receiver),
+        };
+        drive(producer, Some(task), jit, None, budget, false, false)
     }
 
     fn check(&mut self, claims: &str, left: &mut usize) -> Result<(), String> {
         let mut proof = Parser::new(claims)?;
-        proof.scope = self.scope.clone();
+        proof.scope = self.source.scope.clone();
         self.kernel.trial(left, |k| {
             proof.run(k, false)?;
             Ok(String::new())
@@ -656,7 +735,7 @@ impl Verifier {
 
     // Query-only proposals share one recipient allowance. A failed
     // check rolls back all temporary terms but never refunds its steps.
-    fn review(&mut self, claim: String) -> Result<Attempt, String> {
+    pub fn review(&mut self, claim: String) -> Result<Attempt, String> {
         let start = self.kernel.remaining_steps();
         let mut left = start;
         let result = self.check(&claim, &mut left);
@@ -669,18 +748,17 @@ impl Verifier {
     }
 }
 
-pub fn certifier(
-    path: &str,
-    fuel: usize,
-) -> Result<impl FnMut(String) -> Result<Attempt, String>, String> {
-    let signature = Modules::read_source(path)?;
-    let mut verifier = Verifier::new(&Modules::load(path, &signature)?, &signature, fuel)?;
-    Ok(move |claim| verifier.review(claim))
-}
-
 #[test]
 fn certificate_trials_share_only_the_signature_and_the_budget() -> Result<(), String> {
-    let mut verifier = Verifier::new(&Modules::default(), "a : type", 10_000)?;
+    let fixed = |fuel| -> Result<_, String> {
+        let mut verifier = Verifier::new(&Modules::default(), "a : type", fuel)?;
+        assert!(verifier
+            .source
+            .certification(&mut verifier.kernel)?
+            .is_none());
+        Ok(verifier)
+    };
+    let mut verifier = fixed(10_000)?;
     let start = verifier.kernel.remaining_steps();
     let bad = "temporary : a\n%check 1 : a\n";
     let result = verifier.review(bad.into())?;
@@ -688,7 +766,7 @@ fn certificate_trials_share_only_the_signature_and_the_budget() -> Result<(), St
     assert!(!verifier.kernel.declared("temporary"));
     let remaining = verifier.kernel.remaining_steps();
     assert!(remaining < start);
-    let mut short = Verifier::new(&Modules::default(), "a : type", 10_000)?;
+    let mut short = fixed(10_000)?;
     let cost = start - remaining;
     short.kernel.charge(remaining - cost);
     assert!(matches!(short.review(bad.into())?, Attempt::Rejected(_)));

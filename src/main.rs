@@ -245,19 +245,28 @@ fn program(
             .ok_or("missing graph verifier")?
             .statement(raw)
     };
-    if let Some(result) = discovery::entry(
-        &mut parser,
-        &mut kernel,
-        &output,
-        jit,
-        if graph_mode && !census {
-            Some(&mut verifier)
-        } else {
-            None
-        },
-        depth,
-        budget,
-    )? {
+    let mut recipient = match &output {
+        Output::Certify(path) => Some(discovery::Verifier::load(path, budget)?),
+        _ => None,
+    };
+    let answer = if let Some(receiver) = &mut recipient {
+        receiver.discover(&mut parser, &mut kernel, &output, jit, budget)?
+    } else {
+        discovery::entry(
+            &mut parser,
+            &mut kernel,
+            &output,
+            jit,
+            if graph_mode && !census {
+                Some(&mut verifier)
+            } else {
+                None
+            },
+            depth,
+            budget,
+        )?
+    };
+    if let Some(result) = answer {
         if let Some(imports) = replay {
             return publish(imports, &result, None);
         }
@@ -334,10 +343,9 @@ fn program(
         }
         return Ok(());
     }
-    let mut certifier = match &output {
-        Output::Certify(path) => Some(discovery::certifier(path, budget)?),
-        _ => None,
-    };
+    let mut certifier = recipient
+        .as_mut()
+        .map(|verifier| move |claim| verifier.review(claim));
     let certify = reconstruct || certifier.is_some();
     for q in &program.queries {
         if certify && q.all {

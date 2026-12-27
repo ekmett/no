@@ -76,7 +76,7 @@ pub enum Attempt {
 pub struct Synthesis<'a> {
     input: &'a mut Parser,
     kernel: &'a mut Kernel,
-    first: Binding,
+    first: Option<Binding>,
     prefix: cursor::Checkpoint,
     verbose: bool,
     queries: bool,
@@ -132,7 +132,16 @@ impl Parser {
         k: &'a mut Kernel,
         verbose: bool,
     ) -> Result<Option<Synthesis<'a>>, String> {
-        self.begin(k, verbose, None)
+        self.begin(k, verbose, None, false)
+    }
+
+    /// A recipient binding or expected query couples all claims. Keep
+    /// a query-only sequence inside the same declaration checkpoint.
+    pub fn certification<'a>(
+        &'a mut self,
+        k: &'a mut Kernel,
+    ) -> Result<Option<Synthesis<'a>>, String> {
+        self.begin(k, false, None, true)
     }
 
     /// Suspend only at marked requests. For a static publication the
@@ -146,7 +155,7 @@ impl Parser {
         let start = k.remaining_steps();
         let recipient = verifier.statement(signature, start)?;
         k.charge(start - recipient.kernel.remaining_steps());
-        self.begin(k, false, Some(Box::new(Publication::new(recipient))))
+        self.begin(k, false, Some(Box::new(Publication::new(recipient))), false)
     }
 
     fn begin<'a>(
@@ -154,6 +163,7 @@ impl Parser {
         k: &'a mut Kernel,
         verbose: bool,
         mut publication: Option<Box<Publication>>,
+        joint: bool,
     ) -> Result<Option<Synthesis<'a>>, String> {
         if self.discovery.is_none() {
             return Err("expected discovery input".into());
@@ -163,14 +173,15 @@ impl Parser {
         }
         let queries = self.has_queries();
         let verbose = verbose && !queries;
-        let Some(first) = self.advance(k, verbose, publication.as_deref_mut(), None)? else {
+        let first = self.advance(k, verbose, publication.as_deref_mut(), None)?;
+        if first.is_none() && !(joint && queries) {
             if let Some(mut output) = publication {
                 self.certificates = output.finish(self, k)?;
             } else {
                 self.finish_program(k)?;
             }
             return Ok(None);
-        };
+        }
         Ok(Some(Synthesis {
             prefix: cursor::Checkpoint::capture(self, k),
             input: self,
@@ -186,13 +197,15 @@ impl Parser {
 
 impl Synthesis<'_> {
     pub fn name(&self) -> &str {
-        &self.first.name
+        self.first.as_ref().map_or("query", |first| &first.name)
     }
     pub fn proof_header(&self) -> String {
         if self.publication.is_some() {
             evidence::HEADER.into()
+        } else if let Some(first) = &self.first {
+            format!("{} = ", first.name)
         } else {
-            format!("{} = ", self.first.name)
+            "%check ".into()
         }
     }
     pub fn check_budget(&self) -> Result<(), String> {
@@ -217,6 +230,31 @@ impl Synthesis<'_> {
         &mut self,
         left: &mut usize,
         retain: bool,
+        step: impl FnMut(&mut Kernel, Obligation<'_>) -> Result<Option<String>, String>,
+    ) -> Result<Option<Attempt>, String> {
+        self.follow_inner(left, retain, None, step)
+    }
+
+    /// Run generated claims against this receiver, with its own
+    /// checked bindings and lexical scope. No trial state is retained.
+    pub fn receive(
+        &mut self,
+        left: &mut usize,
+        reserve: usize,
+        claims: &str,
+        mut step: impl FnMut(&mut Kernel, Candidates<'_>, Request) -> Result<Option<String>, String>,
+    ) -> Result<Option<Attempt>, String> {
+        self.follow_inner(left, false, Some((reserve, claims)), |k, goal| match goal {
+            Obligation::Fill(src, request) => step(k, src, request),
+            Obligation::Queries(..) => unreachable!(),
+        })
+    }
+
+    fn follow_inner(
+        &mut self,
+        left: &mut usize,
+        retain: bool,
+        recipient: Option<(usize, &str)>,
         mut step: impl FnMut(&mut Kernel, Obligation<'_>) -> Result<Option<String>, String>,
     ) -> Result<Option<Attempt>, String> {
         let input = &mut *self.input;
@@ -224,9 +262,12 @@ impl Synthesis<'_> {
         let start = *left;
         let selection = self.publication.as_deref().map(Publication::mark);
         let result = self.kernel.trying(left, |k| {
+            if let Some((reserve, _)) = recipient {
+                k.reserve_steps(reserve);
+            }
             let mut next;
-            let mut b = &self.first;
-            loop {
+            let mut pending = self.first.as_ref();
+            while let Some(b) = pending {
                 let text = k
                     .branch_proposal(|k| step(k, Obligation::Fill(input.candidates(), b.request)))
                     .map_err(|e| input.failure(b.line, e))?;
@@ -258,7 +299,7 @@ impl Synthesis<'_> {
                     Err(CheckError::Other(reason)) => return Err(reason),
                 };
                 next = binding;
-                b = &next;
+                pending = Some(&next);
             }
             cursor::finalize(input, k, |input, k| {
                 if let Some(publication) = &mut self.publication {
@@ -266,7 +307,19 @@ impl Synthesis<'_> {
                     return Ok(retain.then_some(()));
                 }
                 let mut text = input.certificates.clone();
-                if self.queries {
+                if let Some((_, claims)) = recipient {
+                    if self.queries {
+                        // Check number, order, statements and proofs
+                        // exactly as for a supplied text certificate.
+                        input.check_certificate(k, claims, false)?;
+                    } else {
+                        input.lower_search(k)?;
+                        let mut proof = Parser::new(claims)?;
+                        proof.scope = input.scope.clone();
+                        proof.run(k, false)?;
+                    }
+                    text.push_str(claims);
+                } else if self.queries {
                     input.finish_program(k)?;
                     let Some(queries) =
                         step(k, Obligation::Queries(&mut input.program, &input.objects))?
@@ -351,7 +404,7 @@ impl Prefix {
                         prefix: cursor::Checkpoint::capture(input, k),
                         input,
                         kernel: k,
-                        first: b.clone(),
+                        first: Some(b.clone()),
                         verbose: false,
                         queries: false,
                         publication: None,
