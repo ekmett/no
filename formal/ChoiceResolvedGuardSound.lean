@@ -134,12 +134,71 @@ private theorem coupled_accepted (valid : sane base rows) (fit : guardFits rows 
     coupledGuard_iff fit ok codes]
   simp only [and_left_comm,and_comm]
 
+private theorem coupledRoute (hit : guardedCoupled base rows conditions = some q) :
+    ∃ p, connectedGuards base rows conditions = some p ∧
+      q = ⟨p.sizes,p.tests,fun js => p.lift (numbered base rows js)⟩ := by
+  simp [guardedCoupled,guard,Option.bind_eq_some_iff] at hit
+  obtain ⟨_,_,p,h,rfl⟩ := hit
+  exact ⟨p,h,rfl⟩
+
+-- The first block keeps the chosen ordinals, the next records their
+-- resolved keys as vocabulary indices. Switches only add a suffix.
+theorem guardedCoupled_numbered (hit : guardedCoupled base rows conditions = some q)
+    (js : List Nat) : (q.lift js).take (numbered base rows js).length = numbered base rows js := by
+  obtain ⟨p,placed,rfl⟩ := coupledRoute hit
+  exact Switch.lower_prefix (js:=numbered base rows js) placed
+
+theorem guardedCoupled_earlier (valid : sane base rows) (_fit : guardFits rows conditions)
+    (_hit : guardedCoupled base rows conditions = some q) :
+    Earlier base rows := (sane_ok valid).prior
+
+theorem guardedCoupled_prefix (_valid : sane base rows) (_fit : guardFits rows conditions)
+    (hit : guardedCoupled base rows conditions = some q) (len : js.length = rows.length) :
+    (q.lift js).take rows.length = js := by
+  have room : rows.length ≤ (numbered base rows js).length := by simp [numbered,len]
+  rw [←Nat.min_eq_left room,←List.take_take,guardedCoupled_numbered hit,numbered,List.take_left' len]
+
+theorem guardedCoupled_complete (valid : sane base rows) (fit : guardFits rows conditions)
+    (hit : guardedCoupled base rows conditions = some q)
+    (ok : Valid base rows js ∧ Holds conditions js (computed base rows js)) :
+    ChoiceRelation.Valid q.sizes q.tests (q.lift js) ∧ (q.lift js).take rows.length = js := by
+  obtain ⟨_,real⟩ := ok.1
+  have len : js.length = rows.length := by simpa [widths] using real.within.length_eq
+  refine ⟨?_,guardedCoupled_prefix valid fit hit len⟩
+  obtain ⟨_,placed,rfl⟩ := coupledRoute hit
+  have prior := (sane_ok valid).prior
+  have codes := (encode prior real.within (computes prior real.within)).1
+  exact (Switch.lower_complete placed
+    ((coupled_accepted valid fit real.within codes).mpr ⟨ok,rfl⟩)).1
+
+theorem guardedCoupled_exact (valid : sane base rows) (fit : guardFits rows conditions)
+    (hit : guardedCoupled base rows conditions = some q) :
+    ChoiceRelation.Valid q.sizes q.tests full ↔
+      (Valid base rows (full.take rows.length) ∧
+        Holds conditions (full.take rows.length) (computed base rows (full.take rows.length))) ∧
+      q.lift (full.take rows.length) = full := by
+  constructor
+  · intro ok
+    obtain ⟨_,placed,rfl⟩ := coupledRoute hit
+    obtain ⟨test,unpack⟩ := (Switch.lower_exact placed).mp ok
+    obtain ⟨original,extra,split,within,codes⟩ := Within.append_iff.mp test.1.1
+    rw [split] at test unpack
+    obtain ⟨proved,same⟩ := (coupled_accepted valid fit within codes).mp test
+    have len : original.length = rows.length := by simpa [widths] using within.length_eq
+    have left := congrArg (List.take rows.length) split
+    have bound : rows.length ≤ (widths rows ++ slots base rows).length := by simp [widths]
+    rw [List.take_take,Nat.min_eq_left bound,←len,List.take_left] at left
+    rw [←len,left]
+    exact ⟨proved,by simp only [same,unpack]⟩
+  rintro ⟨ok,eq⟩
+  rw [←eq]
+  exact (guardedCoupled_complete valid fit hit ok).1
+
 private theorem guardedRoutes (hit : guardedLower base rows conditions = some q) :
     2^256+1 ≤ base ∧ sane base rows ∧ guardFits rows conditions ∧
     ((∃ ls, directLinks base rows = some ls ∧ guardDirect base rows conditions ∧
         Partial.lower (widths rows) (ls ++ directChecks base rows conditions) = some q) ∨
-      ∃ p, connectedGuards base rows conditions = some p ∧
-        q = ⟨p.sizes,p.tests,fun js => p.lift (numbered base rows js)⟩) := by
+      guardedCoupled base rows conditions = some q) := by
   simp [guardedLower,guard,Option.bind_eq_some_iff] at hit
   obtain ⟨⟨lo,_⟩,_,_,⟨valid,fit⟩,run⟩ := hit
   refine ⟨lo,valid,fit,?_⟩
@@ -151,10 +210,7 @@ private theorem guardedRoutes (hit : guardedLower base rows conditions = some q)
       rename_i simple
       obtain ⟨_,_,done⟩ := Option.bind_eq_some_iff.mp run
       exact .inl ⟨ls,found,simple,done⟩
-  all_goals
-    simp [guardedCoupled,guard,Option.bind_eq_some_iff] at run
-    obtain ⟨_,_,p,h,rfl⟩ := run
-    exact .inr ⟨p,h,rfl⟩
+  all_goals exact .inr run
 
 theorem guardedLower_earlier (hit : guardedLower base rows conditions = some q) :
     Earlier base rows := (sane_ok (guardedRoutes hit).2.1).prior
@@ -162,14 +218,11 @@ theorem guardedLower_earlier (hit : guardedLower base rows conditions = some q) 
 theorem guardedLower_prefix (hit : guardedLower base rows conditions = some q)
     (len : js.length = rows.length) :
     (q.lift js).take rows.length = js := by
-  rcases (guardedRoutes hit).2.2.2 with ⟨_,_,_,placed⟩ | ⟨p,placed,rfl⟩
-  · obtain ⟨_,rfl⟩ := Partial.lowered placed
+  obtain ⟨_,valid,fit,direct | coupled⟩ := guardedRoutes hit
+  · obtain ⟨_,_,_,placed⟩ := direct
+    obtain ⟨_,rfl⟩ := Partial.lowered placed
     rw [←len]; simp [Partial.reduce]
-  have retained := Switch.lower_prefix (js:=numbered base rows js) placed
-  have room : rows.length ≤ (numbered base rows js).length := by simp [numbered,len]
-  change (p.lift (numbered base rows js)).take _ = _
-  rw [←Nat.min_eq_left room,←List.take_take,retained,←len]
-  simp [numbered]
+  exact guardedCoupled_prefix valid fit coupled len
 
 theorem guardedLower_complete (hit : guardedLower base rows conditions = some q)
     (ok : Valid base rows js ∧ Holds conditions js (computed base rows js)) :
@@ -180,11 +233,7 @@ theorem guardedLower_complete (hit : guardedLower base rows conditions = some q)
   obtain ⟨_,sane,fit,direct | coupled⟩ := guardedRoutes hit
   · obtain ⟨_,links,simple,placed⟩ := direct
     exact (Partial.lower_complete placed ((direct_accepted sane fit links simple).mpr ok)).1
-  · obtain ⟨_,placed,rfl⟩ := coupled
-    have prior := (sane_ok sane).prior
-    have codes := (encode prior valid.within (computes prior valid.within)).1
-    exact (Switch.lower_complete placed
-      ((coupled_accepted sane fit valid.within codes).mpr ⟨ok,rfl⟩)).1
+  exact (guardedCoupled_complete sane fit coupled ok).1
 
 theorem guardedLower_exact (hit : guardedLower base rows conditions = some q) :
     ChoiceRelation.Valid q.sizes q.tests full ↔
@@ -198,26 +247,30 @@ theorem guardedLower_exact (hit : guardedLower base rows conditions = some q) :
       have pair := (Partial.lower_exact placed).mp ok
       rw [direct_accepted sane fit links simple] at pair
       simpa only [widths,List.length_map] using pair
-    · obtain ⟨_,placed,rfl⟩ := coupled
-      obtain ⟨test,unpack⟩ := (Switch.lower_exact placed).mp ok
-      obtain ⟨original,extra,split,within,codes⟩ := Within.append_iff.mp test.1.1
-      rw [split] at test unpack
-      obtain ⟨proved,same⟩ := (coupled_accepted sane fit within codes).mp test
-      have len : original.length = rows.length := by simpa [widths] using within.length_eq
-      have left := congrArg (List.take rows.length) split
-      have bound : rows.length ≤ (widths rows ++ slots base rows).length := by simp [widths]
-      rw [List.take_take,Nat.min_eq_left bound,←len,List.take_left] at left
-      rw [←len,left]
-      exact ⟨proved,by simp only [same,unpack]⟩
+    exact (guardedCoupled_exact sane fit coupled).mp ok
   rintro ⟨ok,eq⟩
   rw [←eq]
   exact (guardedLower_complete hit ok).1
 
+-- A later comparison may need the key block even if every unary
+-- guard could use direct links. Switching routes preserves exactly
+-- the accepted original choices, including unrelated references.
+theorem guardedCoupled_iff {p : Reduction}
+    (old : guardedLower base rows conditions = some p)
+    (hit : guardedCoupled base rows conditions = some q) (len : js.length = rows.length) :
+    ChoiceRelation.Valid q.sizes q.tests (q.lift js) ↔
+      ChoiceRelation.Valid p.sizes p.tests (p.lift js) := by
+  obtain ⟨_,valid,fit,_⟩ := guardedRoutes old
+  rw [guardedCoupled_exact valid fit hit,guardedCoupled_prefix valid fit hit len,
+    guardedLower_exact old,guardedLower_prefix old len]
+  simp only [and_true]
+
 theorem guardedLower_budget (hit : guardedLower base rows conditions = some q) :
     q.sizes.sum ≤ 4095 ∧ q.tests.length ≤ 16384 ∧
     (q.tests.map fun t => t.left.labels.length + t.right.labels.length).sum ≤ 3 * 16384 := by
-  rcases (guardedRoutes hit).2.2.2 with ⟨_,_,_,placed⟩ | ⟨p,placed,rfl⟩
+  rcases (guardedRoutes hit).2.2.2 with ⟨_,_,_,placed⟩ | coupled
   · exact Partial.lower_budget placed
+  obtain ⟨p,placed,rfl⟩ := coupledRoute coupled
   exact Switch.lower_budget (q:=p) placed
 
 theorem guardedLower_numeric (hit : guardedLower base rows conditions = some q)
@@ -232,6 +285,12 @@ theorem guardedLower_numeric (hit : guardedLower base rows conditions = some q)
 #print axioms Guard.allows_iff
 #print axioms Guard.allows_number
 #print axioms Holds.number
+#print axioms guardedCoupled_numbered
+#print axioms guardedCoupled_earlier
+#print axioms guardedCoupled_prefix
+#print axioms guardedCoupled_complete
+#print axioms guardedCoupled_exact
+#print axioms guardedCoupled_iff
 #print axioms guardedLower_earlier
 #print axioms guardedLower_prefix
 #print axioms guardedLower_complete

@@ -3000,6 +3000,33 @@ preserves an authenticated graph when a filtered selection already
 satisfies its own guards and is reindexed into a wider resolved or
 guarded table. Its operand digits remain unchanged.
 
+For [two selected endpoints](ChoiceCompare.lean), the compiler
+[ranks](ChoiceCompareRanks.lean) only the numeric labels present
+on the two rows. Equal labels have equal ranks, while their original
+ordinals stay distinct. A [bit comparison](ChoiceCompareBits.lean)
+starts at the low bit and carries one Boolean. A higher unequal bit
+settles strict order. Disequality persists once two bits differ.
+The last row checks both numeric flags independently of the ranks.
+An active comparison therefore cannot use an opaque name, even when
+its default rank coincides with the rank of a numeral.
+
+With `w` rank bits (at least one), each comparison adds `8*w+5`
+selector positions and `3*w+3` observations. The tape also needs
+the sums that implement these observations. The [exactness proof](ChoiceCompareSound.lean)
+recovers each original ordinal and determines every auxiliary
+position, including for inactive comparisons. An inactive test
+imposes no condition on the original choices.
+
+The [resolved wrapper](ChoiceResolvedPair.lean) reads original
+selector positions directly when both operand rows have only terminal
+keys. If either may contain an alias, the wrapper reads the canonical
+key positions used to resolve earlier names. In both cases, only
+comparisons belonging to the selected candidate must hold.
+[`pairLower_exact`](ChoiceResolvedPairSound.lean) recovers the original
+vector and its unique extension, with unary and binary tests using
+the same computed keys. An empty list of binary tests takes the
+unchanged unary path.
+
 The [retained width bound](ChoiceWidth.lean) holds even for inconsistent
 observations. Once the complete framed plan round-trips through the plan
 reader, [both Gold modes](ChoiceReady.lean) keep the same statement.
