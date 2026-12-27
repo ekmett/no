@@ -9,7 +9,7 @@ use super::{
 use crate::frontend::{Id, Query};
 use crate::lf::evidence::GraphError;
 use crate::lf::CheckError;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// One fixed entry and import revision. No certificate or discovery state
 /// enters this snapshot. Each attempt gets the original remaining budget.
@@ -221,6 +221,9 @@ pub enum ScalarTest {
     Above(crate::number::Word),
     Different(crate::number::Word),
     Equal(crate::number::Word),
+    // The other operand is a position in this run, never a kernel ID.
+    LessThan(usize),
+    Apart(usize),
 }
 impl ScalarTest {
     // Query lowering and %check elaboration have already resolved
@@ -253,7 +256,27 @@ impl ScalarTest {
         }
     }
 
-    fn reached(k: &Kernel, q: &Query) -> Option<(Id, Self)> {
+    fn pair(k: &Kernel, op: Id, x: Id, y: Id, slots: &HashMap<Id, usize>) -> Option<(Id, Self)> {
+        let other = *slots.get(&y)?;
+        if !slots.contains_key(&x) || k.constant_type(x) != k.constant_type(y) {
+            return None;
+        }
+        let (lt, ne) = match k.constant_type(x) {
+            crate::lf::NAT => ("lt", "ne"),
+            crate::lf::INT => ("int_lt", "int_ne"),
+            _ => return None,
+        };
+        let link = if k.declaration_is(op, lt) {
+            Self::LessThan(other)
+        } else if k.declaration_is(op, ne) {
+            Self::Apart(other)
+        } else {
+            return None;
+        };
+        Some((x, link))
+    }
+
+    fn reached(k: &Kernel, q: &Query, slots: &HashMap<Id, usize>) -> Option<(Id, Self)> {
         use crate::frontend::Term;
         if !q.setup.is_empty() || !q.typed(k) {
             return None;
@@ -270,6 +293,9 @@ impl ScalarTest {
             _ => None,
         };
         let (slot, first, value) = if let Some(slot) = arg(x) {
+            if let Some(other) = arg(y) {
+                return Self::pair(k, k.lookup(name).ok()?, slot, other, slots);
+            }
             (slot, true, y)
         } else {
             (arg(y)?, false, x)
@@ -299,13 +325,14 @@ impl ScalarTest {
             _ => None,
         }
     }
-    fn blocked(k: &Kernel, proof: Id, goal: Id) -> Option<(Id, Self)> {
+    fn blocked(k: &Kernel, proof: Id, goal: Id, slots: &HashMap<Id, usize>) -> Option<(Id, Self)> {
         use crate::lf::Node::*;
         let App(f, y) = k.node(goal) else { return None };
         match k.node(proof) {
             Decide => {
                 let App(op, x) = k.node(f) else { return None };
                 let (slot, first, value) = match (k.node(x), k.node(y)) {
+                    (Const, Const) => return Self::pair(k, op, x, y, slots),
                     (Const, _) => (x, true, y),
                     (_, Const) => (y, false, x),
                     _ => return None,
@@ -389,7 +416,7 @@ impl Parser {
     ) -> Result<usize, String> {
         let input = self;
         let mut limits = Vec::new();
-        let mut slots = std::collections::HashMap::new();
+        let mut slots = HashMap::new();
         let scope = input.scope.clone();
         let before = input.objects.len();
         let mut install = |input: &mut Parser, k: &mut Kernel, b: &Binding| -> Result<(), String> {
@@ -419,7 +446,7 @@ impl Parser {
                     let Some((term, ty)) = failed else {
                         return Ok(1);
                     };
-                    let Some((id, limit)) = ScalarTest::blocked(k, term, ty) else {
+                    let Some((id, limit)) = ScalarTest::blocked(k, term, ty, &slots) else {
                         return Ok(1);
                     };
                     let Some(&slot) = slots.get(&id) else {
@@ -428,7 +455,12 @@ impl Parser {
                     limits[slot].1.push(limit);
                     // Another trial may cross this assertion only after
                     // assigning its subject in the real continuation.
-                    blocked = Some(slot + 1);
+                    blocked = Some(
+                        1 + match limit {
+                            ScalarTest::LessThan(j) | ScalarTest::Apart(j) => slot.max(j),
+                            _ => slot,
+                        },
+                    );
                     break;
                 }
             }
@@ -441,7 +473,7 @@ impl Parser {
                 input.finish_program(k)?;
                 for q in &input.program.queries {
                     k.tick()?;
-                    if let Some((id, limit)) = ScalarTest::reached(k, q) {
+                    if let Some((id, limit)) = ScalarTest::reached(k, q, &slots) {
                         if let Some(&slot) = slots.get(&id) {
                             limits[slot].1.push(limit);
                         }

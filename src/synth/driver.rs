@@ -281,6 +281,15 @@ impl Search<'_> {
                 }
             }
             let mut extra = self.offers.take();
+            // Prefer a feasible arithmetic rank to reusing earlier
+            // names. More specific hints below can still override it.
+            if self.ordinary() {
+                if let Some(rank) = extra.as_ref().and_then(|m| m.preferred) {
+                    let prior =
+                        choices.len() + evidence.len() + usize::from(introduction.is_some());
+                    self.address.as_mut().unwrap().0.prefer(prior + rank);
+                }
+            }
             if open_scalar {
                 let (d, _) = self.address.as_mut().unwrap();
                 if choices.is_empty()

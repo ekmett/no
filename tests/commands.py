@@ -557,6 +557,43 @@ with tempfile.TemporaryDirectory() as d:
     sample.write_text(text.replace("lt n k", "lt k k"))
     run("--proof", sample, reject=True)
 
+    # Bounds move both ways through direct comparisons. Query order
+    # cannot change the chain, and only concrete replay can certify it.
+    for links in [("%query lt x y", "%query lt y 2"),
+                  ("%query lt y 2", "%query lt x y"),
+                  ("%check decide : lt x y",)]:
+        sample.write_text(pair + "\n".join(links))
+        proof.write_text(run("--proof-graph", sample))
+        run("--verify-proof", proof, sample)
+        assert run("--proof", sample).startswith("x = 0\ny = 1\n")
+
+    # The old arithmetic endpoint is still admissible via a named
+    # proof. Its literal and the propagated one have separate paths.
+    sample.write_text(pair + "exception : lt 20 4\n%query lt 19 x\n"
+                      "%query lt 3 y\n%query lt x y")
+    rows = run("--bit-depth", "8", sample).splitlines()
+    assert rows[-1] == "unresolved"
+    for y, evidence in [(4, "exception"), (21, "decide")]:
+        bits = next(line.split()[0] for i, line in enumerate(rows)
+                    if ") x = 20" in line and rows[i+1] == f"y = {y}")
+        proof.write_text(run("--range", "--bits", bits, "--proof", sample))
+        assert f"%check {evidence} : (lt x y)" in proof.read_text()
+        run("--verify-proof", proof, sample)
+
+    # A cycle discharged by an assumption cannot disable the unrelated
+    # z < w chain. An endpoint hole shifts both supported values.
+    sample.write_text(pair + "%synth z : nat\n%synth w : nat\nexception : lt 1 0\n"
+                      "%query lt x y\n%query lt y x\n%query lt x 1\n%query lt 0 y\n"
+                      "%query lt 41 z\n%query ne z 42\n%query lt z w")
+    proof.write_text(run("--proof", sample))
+    assert "z = 43\nw = 44\n" in proof.read_text()
+    run("--verify-proof", proof, sample)
+
+    sample.write_text(pair.replace("nat", "int") + f"%query int_lt x y\n%query lt y (-{large})")
+    proof.write_text(run("--proof", sample))
+    assert proof.read_text().startswith(f"x = {-large-2}\ny = {-large-1}\n")
+    run("--verify-proof", proof, sample)
+
     # Two fills give three derivations of p 1, one of p 2 and two
     # failed intervals. The public draw agrees with two direct facts.
     sample = root / "answers.no"

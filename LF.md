@@ -1257,8 +1257,23 @@ Run `no --proof` to get `n = 37`, `offset = -3` and the four checked
 answers. A trial temporarily treats the requested names as opaque.
 Each direct comparison with a literal constrains one name. The solver
 then restores the original declarations and checks the whole continuation
-with the proposed values. A comparison between two names still runs
-there but supplies no bound during the trial.
+with the proposed values. A direct strict comparison between two
+requested names of the same numeric type can pass a bound along a
+chain. For example, natural numbers start at zero, so these two
+queries give `x = 0` and `y = 1`.
+
+```no
+%synth x : nat
+%synth y : nat
+%query lt x y
+%query lt y 2
+```
+
+The solver passes lower bounds forward and upper bounds backward,
+skipping excluded endpoints. A direct disequality can exclude a value
+fixed by the other request's literal bounds. Cycles may block these
+suggestions. The solver retains earlier choices because a named proof
+can establish a comparison even when `decide` would fail.
 
 The trial uses the resolved types of `lt` and `ne`, including their
 signed forms `int_lt` and `int_ne`. It stops at a different request type
@@ -1271,7 +1286,8 @@ For an interval spanning at most 100,000 increments, the solver offers
 the remaining literal values in increasing order, omitting excluded
 points and literals already offered at that request. A wider or
 unbounded interval can supply one candidate near a known endpoint,
-or starting at zero if only exclusions are known. Named alternatives
+or starting at zero if only exclusions are known. Additional values
+from a narrower interval follow the original candidate. Named alternatives
 remain distinct. These proposals do not establish complete coverage,
 so enumeration can still report `unresolved` beside checked answers.
 
