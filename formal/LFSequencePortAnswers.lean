@@ -1,3 +1,4 @@
+import LFSequenceLiteralSource
 import LFSequencePortAnchor
 import LFSequencePortTypingSound
 import LFSequenceTableSound
@@ -91,11 +92,66 @@ theorem Template.render_literals {is js : List Nat} {other : Raw}
   obtain ⟨_,y,rfl⟩ := Option.map_eq_some_iff.mp also
   rw [Template.plug_literals,Template.plug_literals,Template.select_literals fixed x y]
 
+-- Arbitrary port selections keep every non-name in the same slot.
+private theorem Template.select_slots {args : List (List Raw)} {left right : List Raw}
+    {is js : List Nat} (fixed : ∀ xs ∈ args, Ports.Shape xs)
+    (x : Template.select args is = some left) (y : Template.select args js = some right) :
+    Numerals.SameSlots left right := by
+  induction args generalizing is js left right with
+  | nil =>
+    cases is <;> cases js <;> cases x <;> cases y
+    exact ⟨rfl,fun _ _ _ => Iff.rfl⟩
+  | cons xs args ih =>
+    cases is <;> cases js <;> try contradiction
+    simp [Template.select,Option.bind_eq_some_iff] at x y
+    obtain ⟨a,ha,ls,l,rfl⟩ := x
+    obtain ⟨b,hb,rs,r,rfl⟩ := y
+    obtain ⟨kind,tail⟩ := List.forall_mem_cons.mp fixed
+    obtain ⟨len,same⟩ := ih tail l r
+    refine ⟨by simp [len],?_⟩
+    rintro (_|i) z notName
+    · have ma := List.mem_of_getElem? ha
+      have mb := List.mem_of_getElem? hb
+      rcases kind with names | ⟨_,rfl,_⟩
+      · obtain ⟨_,rfl⟩ := names _ ma
+        obtain ⟨_,rfl⟩ := names _ mb
+        simp [eq_comm,notName]
+      · rw [List.mem_singleton.mp ma,List.mem_singleton.mp mb]
+        simp
+    · exact same i z notName
+
+private theorem Template.plug_spine (head : Raw) (xs : List Raw) :
+    Eliminators.spine (Template.plug head xs) =
+      ((Eliminators.spine head).1,(Eliminators.spine head).2 ++ xs) := by
+  induction xs generalizing head with
+  | nil => simp [Template.plug]
+  | cons x xs ih =>
+    rw [show Template.plug head (x::xs) = Template.plug (.app head x) xs from rfl]
+    simp [ih,Eliminators.spine]
+
+theorem Template.render_spine {is js : List Nat} {other : Raw}
+    (fixed : ∀ xs ∈ t.args, Ports.Shape xs)
+    (hit : t.render is = some term) (also : t.render js = some other) :
+    Numerals.SameSpine term other := by
+  obtain ⟨_,x,rfl⟩ := Option.map_eq_some_iff.mp hit
+  obtain ⟨_,y,rfl⟩ := Option.map_eq_some_iff.mp also
+  obtain ⟨len,same⟩ := Template.select_slots fixed x y
+  unfold Numerals.SameSpine
+  rw [Template.plug_spine,Template.plug_spine]
+  refine ⟨rfl,by simp [len],?_⟩
+  intro i z notName
+  dsimp only
+  rw [List.getElem?_append,List.getElem?_append]
+  split
+  · exact Iff.rfl
+  · exact same _ z notName
+
 theorem Problem.draw_literals (p : Problem s)
     (drawn : Template.draw (table p.rows) js ds = some (gs,ts))
     (lt : i < p.rows.length) (hit : ts[i]? = some term) :
     ∃ row c, p.rows[i]? = some row ∧ c ∈ row ∧ gs[i]? = some c.actual ∧
-      ∀ accept, Numerals.everyLiteral accept term = Numerals.everyLiteral accept c.term := by
+      (∀ accept, Numerals.everyLiteral accept term = Numerals.everyLiteral accept c.term) ∧
+      Numerals.SameSpine term c.term := by
   have atRow := List.getElem?_eq_getElem lt
   obtain ⟨_,c,_,_,_,slot,goal,body,render,confirmed⟩ := drawn_at p drawn atRow
   cases Option.some.inj (body.symm.trans hit)
@@ -110,8 +166,10 @@ theorem Problem.draw_literals (p : Problem s)
       obtain ⟨_,_,_,hit,_⟩ := confirmed
       rw [Candidate.form,eq]
       exact validTemplate_literals hit
-  exact ⟨_,c,atRow,picked,goal,Template.render_literals stable render anchor⟩
+  exact ⟨_,c,atRow,picked,goal,Template.render_literals stable render anchor,
+    Template.render_spine stable render anchor⟩
 
+#print axioms Template.render_spine
 #print axioms Template.render_literals
 #print axioms Problem.draw_literals
 

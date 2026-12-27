@@ -3098,8 +3098,7 @@ planner can also offer numerals from earlier visible fact types.
 A named proof of `p 1` can satisfy `%query p n` when the selected
 binding makes `n` unfold to `1`. The written goal remains `p n`.
 A later declaration or the query itself cannot supply a new number
-for that binding. The planner does not enumerate a range or evaluate
-arithmetic expressions.
+for that binding. The planner does not evaluate arithmetic expressions.
 
 A later proof can [constrain an earlier choice](proof/lean/README.md#a-comparison-can-constrain-an-earlier-choice).
 For instance, `accept : lt 1 n -> q n` needs `n` above `1` when
@@ -3113,6 +3112,26 @@ An application can also use a numeral written in its own goal.
 For example, `mk : (0 i : nat) -> p i` can prove `%query p 37` with
 `mk 37` even when no earlier fact mentions `37`. That query still
 cannot supply `37` for a preceding `%synth n : nat`.
+
+A strict upper bound can supply a finite set of arguments to the
+function that declares it. Here the planner can try `0`, `1` and `2`
+for `j`. Both callbacks `z => z` and `z => x` are legal because `f`
+is erased.
+
+```no
+u : type
+x : u
+token : nat -> type
+lift : {0 j : nat}, {0 f : u -o u}. lt j 3 -> token j
+%query token N
+```
+
+Only comparisons applied in this call count. Direct lower and upper
+bounds on the same argument narrow the interval. A disequality by
+itself supplies no finite range. The planner keeps prior alternatives
+if the extra choices exceed its work or plan limits. A named proof
+can still discharge a comparison outside the interval when the
+argument is available independently.
 
 A name of type `nat` can be an index in its own right. Here `send`
 preserves that name in both positions.

@@ -94,21 +94,21 @@ theorem projected_literals (ok : t.project dag = some words) :
 theorem operand_source (check : Record.check t.tape words = true)
     (opened : t.decodePair words = some (gs,ts)) {term : Raw}
     (hit : ts[i]? = some term) (occ : Numerals.Occurs n term) :
-    Numerals.SourceAt t.s t.problem.start i n := by
+    Numerals.SourceAt t.s t.problem.start i n term := by
   obtain ⟨_,_,decoded,answers⟩ := t.opened check
   cases Option.some.inj (opened.symm.trans decoded)
   obtain ⟨_,_,draw⟩ := Option.bind_eq_some_iff.mp opened
   have lt : i < t.problem.rows.length := by
     rw [t.problem.size,←answers.size]
     exact (List.getElem?_eq_some_iff.mp hit).choose
-  obtain ⟨_,_,atRow,mem,_,render⟩ := t.problem.draw_literals draw lt hit
-  exact t.problem.operand_source atRow mem render occ
+  obtain ⟨_,_,atRow,mem,_,render,same⟩ := t.problem.draw_literals draw lt hit
+  exact t.problem.operand_source atRow mem render same occ
 
 theorem projected_operands (ok : t.project dag = some words) :
     ∃ roots us, LFRelative.Sequence.Certificate t.code dag t.s roots us ∧
       t.decodePair words = some (roots.map Root.actual,roots.map Root.term) ∧
       ∀ (i : Nat) r n, roots[i]? = some r → Numerals.Occurs n r.term →
-        Numerals.SourceAt t.s t.problem.start i n := by
+        Numerals.SourceAt t.s t.problem.start i n r.term := by
   obtain ⟨roots,us,cert,decoded,_⟩ := t.projected_literals ok
   refine ⟨roots,us,cert,decoded,?_⟩
   intro i r n slot occ

@@ -180,6 +180,17 @@ def distinguish_callers(*bodies, query="use"):
             run(lean, "--link-spine", source, plan, full, dag, reject=i != j)
 
 
+def outside_plan(body, *admitted):
+    # This is a valid LF proof. Neither projection nor substitution
+    # of a record from the current plan can give it a link.
+    compile_term(body)
+    run(lean, "--verify-relative", source, dag)
+    run(lean, "--spine-values", dag, source, reject=True)
+    for row in admitted:
+        full.write_text(row)
+        run(lean, "--link-spine", source, plan, full, dag, reject=True)
+
+
 def boundary(body):
     encode(body)
     return run(replay, "--boundary", plan, full).split()
@@ -563,6 +574,65 @@ with tempfile.TemporaryDirectory() as tmp:
     readback(row, relative=True, expected_graph=graph)
     source.write_text(nested + false_goal)
     run(lean, "--spine-values", source, reject=True)
+
+    # The erased callback separates the natural binder from its guard.
+    # Recover all six graphs, including zero without any numeric fact.
+    bounded = ("u : type\nx : u\ntoken : nat -> type\n"
+               "lift : {0 j : nat}, {0 f : u -o u}. lt j 3 -> token j\n")
+    bounded_query = "%query token N\n"
+
+    def bounded_call(i, body, evidence="decide"):
+        return f"%check (lift {{{i}}} {{z => {body}}} {evidence}) : (token {i})\n"
+
+    plan_for(bounded + bounded_query)
+    choices = []
+    for i, body in product(range(3), ("z", "x")):
+        graph, row = selected_graph(bounded_call(i, body))
+        readback(row, relative=True, expected_graph=graph)
+        choices.append((graph, row))
+    check_openings(choices)
+    readback(relative=True)
+
+    # The tightest bounds leave two values even near the literal limit.
+    # A wide, unfunded range must not displace an earlier ground choice.
+    hi = 2**256 - 1
+    narrow = f"lt j {hi} -> lt {hi - 3} j"
+    plan_for(bounded.replace("lt j 3", narrow) + bounded_query)
+    for i in (hi - 2, hi - 1):
+        graph, row = selected_graph(bounded_call(i, "z", "decide decide"))
+        readback(row, relative=True, expected_graph=graph)
+    plan_for(bounded.replace("lt j 3", f"lt j {hi}") +
+             "p : nat -> type\nknown : p 2\ndirect : token 9\n" + bounded_query)
+    graph, row = selected_graph(bounded_call(2, "z"))
+    readback(row, relative=True, expected_graph=graph)
+    graph, row = selected_graph("%check direct : (token 9)\n")
+    readback(row, relative=True, expected_graph=graph)
+
+    # No finite proposals follow from a disequality or a guard on
+    # the wrong binder. The guard also cannot feed another declaration.
+    for unsupported in (
+        bounded.replace("lt j 3", "ne j 3") + bounded_query,
+        "r : nat -> type\nuse : {0 i : nat}, {0 j : nat}. lt j 2 -> r i\n%query r I\n",
+        bounded + "s : nat -> type\nother : {0 k : nat}. s k\n%query s K\n",
+    ):
+        source.write_text(unsupported)
+        run(lean, "--spine-plan", source, reject=True)
+
+    # Literal operands and callbacks can accompany a named comparison
+    # proof. A hypothesis can even prove a guard outside the new range.
+    plan_for(bounded + "p : nat -> type\none : p 1\neight : p 8\n"
+             "low : lt 1 3\nassumed : lt 8 3\ni : nat\nnamed : lt i 3\n" + bounded_query)
+    choices = []
+    for i, body, proof in ((0, "z", "decide"), (1, "x", "decide"),
+                           (1, "x", "low"), ("i", "x", "named"),
+                           (8, "x", "assumed"), (8, "z", "assumed")):
+        graph, row = selected_graph(bounded_call(i, body, proof))
+        readback(row, relative=True, expected_graph=graph)
+        choices.append((graph, row))
+    check_openings(choices)
+    for evidence in ("low", "decide"):
+        term.write_text(bounded_call(8, "z", evidence))
+        run(check, "--compile-proof", term, source, reject=True)
 
     # The terminal comparison tests the selected name. Recompile the
     # actual ordinary proof and recover its original check target.
@@ -1371,15 +1441,9 @@ with tempfile.TemporaryDirectory() as tmp:
     for graph, row in choices:
         readback(row, relative=True, expected_graph=graph)
     readback(relative=True)
-    # A fresh numeral and an expanded function each give a valid LF
-    # proof outside this plan. Neither may link to a different caller.
+    # Neither a fresh numeral nor an expanded function fits this row.
     for body in ("k 1", "x => k 3 x"):
-        compile_term(body)
-        run(lean, "--verify-relative", source, dag)
-        run(lean, "--spine-values", dag, source, reject=True)
-        for _, row in choices:
-            full.write_text(row)
-            run(lean, "--link-spine", source, plan, full, dag, reject=True)
+        outside_plan(body, *(row for _, row in choices))
 
     # A choice can fill the entire proof, with no linear inputs. Both
     # openings link to the plan. Only the first opens its commitment.
@@ -2651,13 +2715,20 @@ with tempfile.TemporaryDirectory() as tmp:
            + "\n", ["eq", "eq"])
 
     # An impossible multiplicity removes only the affected shape.
-    # Recursion and unresolved erased arguments still prevent a plan.
     plan_for(alternatives.replace("p 2 -o p 1 -o d", "p 1 -o p 1 -o d"))
     assert sum(map(int, boundary("x y => g 3 (join x y)")[1:3])) == 3
-    for bad in (alternatives.replace("make :", "loop : q 3 -o d 3\nmake :"),
-                alternatives.replace("seal :", "extra : (0 n : nat) -> d 3 -o q 3\nseal :")):
-        source.write_text(bad)
-        run(lean, "--spine-plan", source, reject=True)
+    # Recursion and an unresolved index each block the original plan.
+    # The partial application remains available, but neither newly
+    # introduced caller belongs to the replacement plan.
+    for changed, body in (
+            (alternatives.replace("make :", "loop : q 3 -o d 3\nmake :"),
+             "x y => seal (loop (direct y x))"),
+            (alternatives.replace("seal :", "extra : (0 n : nat) -> d 3 -o q 3\nseal :"),
+             "x y => extra 3 (join x y)")):
+        plan_for(changed)
+        graph, row = encode("f {3}")
+        readback(row, relative=True, expected_graph=graph)
+        outside_plan(body, row)
 
     # Each declared family occupies one lexical slot. Grouped and
     # implicit binders keep their own arities across erased naturals.
@@ -2707,9 +2778,14 @@ with tempfile.TemporaryDirectory() as tmp:
     assert boundary("flag") == ["$boundary", "0", str(2**128)]
     assert boundary("make" + " b" * 128) == ["$boundary", str(2**128), "0"]
     four = "c : p 1\nd : p 1\n" + wide
-    source.write_text(families + flag + four)
-    run(lean, "--spine-plan", source, reject=True)
+    # With four choices per argument, the packed union overflows.
+    # The one-row plan can still witness flag independently.
+    plan_for(families + flag + four)
+    graph, row = encode("flag")
+    readback(row, relative=True, expected_graph=graph)
+    outside_plan("make" + " d" * 128, row)
     plan_for(families + four)
+    encode("make" + " d" * 128)
 
     # A selected head can reorder whole subtrees. The two occurrences
     # of p 3 keep their relative positions, including across the nested
@@ -2811,11 +2887,15 @@ with tempfile.TemporaryDirectory() as tmp:
     compile_term("x => g 1 3 x")
     compile_term("x => g 2 2 x")
     run(lean, "--spine-plan", source, reject=True)
-    source.write_text(families + "g : (1 n m : nat) -> p n -o p m -o q 0\n"
-                      "%synth use : p 3 -o p 4 -o q 0")
-    compile_term("x y => g 3 4 x y")
-    compile_term("x y => g 4 3 y x")
-    run(lean, "--spine-plan", source, reject=True)
+
+    # The residual product fixes the two literals in declaration
+    # order. Reordering the premises needs a different proof term.
+    plan_for(families + "g : (1 n m : nat) -> p n -o p m -o q 0\n"
+             "%synth use : p 3 -o p 4 -o q 0")
+    graph, row = encode("g 3 4")
+    readback(row, relative=True, expected_graph=graph)
+    outside_plan("x y => g 3 4 x y", row)
+    outside_plan("x y => g 4 3 y x", row)
 
     # Neither the rigid premise nor the result fixes a literal alone.
     # Together they force i=4 and j=3, in the original binder order.
@@ -3182,10 +3262,11 @@ with tempfile.TemporaryDirectory() as tmp:
     schema = families + "f : (i j : nat) -> p i -o p j -o q 0\n"
     plan_for(schema + "%synth use : p 3 -o p 3 -o q 0")
     assert boundary("x y => f 3 3 x y") != boundary("x y => f 3 3 y x")
-    source.write_text(schema + "%synth use : p 1 -o p 2 -o q 0")
-    compile_term("x y => f 1 2 x y")
-    compile_term("x y => f 2 1 y x")
-    run(lean, "--spine-plan", source, reject=True)
+    plan_for(schema + "%synth use : p 1 -o p 2 -o q 0")
+    graph, row = encode("f 1 2")
+    readback(row, relative=True, expected_graph=graph)
+    outside_plan("x y => f 1 2 x y", row)
+    outside_plan("x y => f 2 1 y x", row)
 
     # Erased parameters can precede a live index. A nested natural
     # binder can supply its own live argument in an extended scope.
@@ -4422,8 +4503,8 @@ finish : bundle -o void
         term.write_text("use = f x => finish " + args)
         run(check, "--compile-proof", term, source, reject=True)
 
-    # This indexed source has a valid older plan and a working graph
-    # link but lies outside the relative reader's source grammar.
+    # The older indexed plan keeps its graph link. The sequence reader
+    # can now verify the literal index against the source as well.
     source = root / "indexed.no"
     plan_for("p : nat -> type\nq : nat -> type\nseed : p 1\nblank : q 1\n"
              "draw : p 1 -o q 1\n%synth tag : q 1\n")
@@ -4431,6 +4512,8 @@ finish : bundle -o void
     dag.write_text(graph)
     run(lean, "--link-spine", source, plan, full, dag)
     readback(full.read_text(), expected_graph=graph, opaque=True)
+    run(lean, "--verify-relative", source, dag)
+    source.write_text(source.read_text().replace("seed : p 1", "seed : p 2"))
     run(lean, "--verify-relative", source, dag, reject=True)
 
 print("Application proofs: routing, projections, grades, additive usage and bounded plans")

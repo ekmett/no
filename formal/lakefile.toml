@@ -428,6 +428,7 @@ roots = [
   "LFSequenceCallbackSound",
   "LFSequenceCallbacks",
   "LFSequenceSpine",
+  "LFSequenceBounds",
   "LFSequenceSpineSound",
   "ChoicePort",
   "ChoicePortSound",

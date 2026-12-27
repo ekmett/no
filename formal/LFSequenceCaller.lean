@@ -135,10 +135,6 @@ private def spellProof (s : Source) (rows : Array Global) (term : Raw) : Option 
   guard (term matches .app .. | .decide)
   return (← spellSpine rows s.decls.toArray 256 32768 (some (goal,s.goal)) term).1
 
-private def params : Shape → List Bool
-  | .pi hidden _ rest => hidden :: params rest
-  | _ => []
-
 -- Read syntax only. The enclosing call reprints the result using
 -- the actual declared domains and compares every token, including
 -- the hidden argument braces and the names of callback binders.
@@ -148,28 +144,28 @@ private def recover (names : LFRelative.Syntax.Globals) :
   | _+1,locals,.name n => do
     if n == "decide" then return .decide
     if n.front.isDigit then return .num (← LFRelative.Syntax.natural n)
-    return (← LFRelative.Syntax.lookup names locals n).raw
+    if let some entry := LFRelative.Syntax.lookup names locals n then return entry.raw
+    -- As in the source grammar, resolve lexical names before primitives.
+    match n with
+    | "lt" => return .lt
+    | "ne" => return .ne
+    | _ => failure
   | d+1,locals,.lam n b => do
     guard (n = binder locals.length)
     return .lam (← recover names d ((n,[])::locals) b)
   | d+1,locals,.app _ f x => do
     return .app (← recover names d locals f) (← recover names d locals x)
 
--- Use the sequence parser for decimal operands. Rebuild just the
--- visibility of each global's outer telescope. The parsed raw term
--- must spell exactly the tokens read, including every hidden argument.
+-- Use the same application grammar for names, numerals, decisions and
+-- callbacks. The caller checks visibility by reprinting the recovered
+-- term at the actual domains, including the braces on hidden arguments.
 private def parseSpine (rows : Array Global) (ts : List String) : Option (Raw × Raw) := do
   let mut names : LFRelative.Syntax.Globals := ∅
   for g in rows do
     if let .atom (i+3) := g.head then
-      names := names.insert g.name (i,params g.form)
-  let raw ← if ts.contains "decide" then do
-      let body := if ts.head? == some "(" then ts.tail.dropLast else ts
-      recover names 256 [] (← Surface.sequenceTree body)
-    else do
-      let (t,[";"]) ← LFRelative.Syntax.query names [] 257 (ts ++ [";"]) | failure
-      pure t.raw
-  let .app f x := raw | failure
+      names := names.insert g.name (i,[])
+  let body := if ts.head? == some "(" then ts.tail.dropLast else ts
+  let .app f x ← recover names 256 [] (← Surface.sequenceTree body) | failure
   return (f,x)
 
 private def readPart (s : Source) (want : Option Shape) (ts : List String) : Option Raw := do

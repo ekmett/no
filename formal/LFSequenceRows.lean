@@ -6,6 +6,7 @@ import LFSequenceTable
 import LFSequenceAlias
 import LFSequenceSpine
 import LFSequenceNumeral
+import LFSequenceBounds
 import ChoiceResolvedLower
 import ChoiceResolvedPair
 import RawDistinct
@@ -704,6 +705,7 @@ private def paired : Raw → Bool
 
 private structure Closed where
   pairs : Bool := false
+  ranges : Option (Array (List Raw)) := none
   literals : Option (List Raw) := none
   types : List Nat := []
   hypotheses : Std.HashMap Raw (List Nat) := {}
@@ -791,8 +793,49 @@ private def generate (f : Nat → Option (List Raw × Nat)) : Work (List Raw) :=
   set left
   return terms
 
+-- Only a later direct comparison on this particular binder can
+-- tighten its interval. Its index counts intervening binders.
+private def lower (inputs : Eliminators.Telescope) (slot : Nat) : Nat := Id.run do
+  let mut first := 0
+  for (_,a) in inputs, j in [:inputs.length] do
+    if let .app (.app .lt (.num lo)) (.var i) := a then
+      if j = slot+1+i then first := max first (lo+1)
+  return first
+
+-- Inspect just the applied prefix of this declaration. Reserve the
+-- entire list before materializing any range, including the support
+-- checks that avoid a second copy of an already available numeral.
+private def intervals (inputs : Eliminators.Telescope) (old : List Raw) :
+    Work (Option (Array (List Raw))) := do
+  let n := inputs.length
+  pay (1 + 6*n*(n+1))
+  let mut bounds := #[]
+  let mut extent := 0
+  for i in [:n] do
+    let (first,width) := match Numerals.upper inputs i with
+      | none => (0,0)
+      | some hi => let lo := lower inputs i; (lo,hi-lo)
+    extent := extent + width
+    bounds := bounds.push (first,width)
+  if extent = 0 || extent > 4095 then return none
+  pay (2*n + extent*(4 + old.length))
+  let mut rows := #[]
+  let mut fresh := false
+  for (first,width) in bounds do
+    let mut row := old
+    for j in [:width] do
+      let x := Raw.num (first+width-1-j)
+      unless old.contains x do
+        fresh := true
+        row := x::row
+    rows := rows.push row
+  return if fresh then some rows else none
+
+
 private def fixedOperands (ds : Array Entry) (stop : Nat) (supply : Supplies)
-    (q : Kernel.Grade) (a : Raw) (m : Menu) : Work (List Raw × Menu) := do
+    (slot : Nat) (q : Kernel.Grade) (a : Raw) (m : Menu) : Work (List Raw × Menu) := do
+  if let (.nat,.closed extra false) := (a,supply) then
+    if let some rows := extra.ranges then return (rows[slot]?.getD [],m)
   let literals := if a == .nat then supply.literals.getD [] else []
   unless supply.higher do return (literals,m)
   let lambda := a matches .pi ..
@@ -839,7 +882,15 @@ private def finish (ds : Array Entry) (start count : Nat) (g : Site)
   let charge ← traversal s supply
   if supply.higher then
     if let .closed extra _ := supply then
-      if extra.pairs && !s.guards.any (· matches .binary _) then return m
+      if extra.ranges.isSome then
+        -- Only genuinely new operands belong to this last widening.
+        -- Reserve both potential captures' independent registration,
+        -- including reinspection of the applied telescope per numeral.
+        let old := extra.literals.getD []
+        pay (charge*(1 + old.length))
+        if Numerals.everyLiteral (fun n => old.contains (.num n)) s.term then return m
+        pay (2*s.depth*(charge + 8*s.depth*s.depth))
+      else if extra.pairs && !s.guards.any (· matches .binary _) then return m
     unless higherTerm ds g.stop supply s.term do return m
     -- Cover inspection of bound references at both boundaries.
     pay (charge * charge)
@@ -908,7 +959,7 @@ private def progress (ds : Array Entry) (start count : Nat) (idx : Index)
         let (trial,cost) ← advance ds start g.stop s (.atom j) supply.mixed
         if let some next := trial then
           out ← progress ds start count idx g delay supply n next (spent+cost) out
-    let (fixed,next) ← fixedOperands ds g.stop supply q a out
+    let (fixed,next) ← fixedOperands ds g.stop supply (s.depth-1) q a out
     out := next
     for x in fixed do
       let (trial,cost) ← advance ds start g.stop s x supply.mixed
@@ -926,6 +977,8 @@ private def independent (inputs : Eliminators.Telescope) : Work Bool := do
 
 private def dimensions (idx : Index) (start count stop : Nat)
     (inputs : Eliminators.Telescope) (supply : Supplies) : Work (Option (Nat × Nat × List Nat)) := do
+  if let .closed extra _ := supply then
+    if extra.ranges.isSome then return none
   let mut widths := []
   let mut fan := 1
   let mut mass := 1
@@ -1002,6 +1055,11 @@ private def visit (ds : Array Entry) (start count : Nat) (idx : Index)
       pay (weight dom + weight cod)
       if Schema.object ds g.stop dom && Schema.object ds g.stop cod then continue
     let inputs := args.take n
+    let mut supply := supply
+    if let .closed extra false := supply then
+      if extra.ranges.isSome then
+        let some rows ← intervals inputs (extra.literals.getD []) | continue
+        supply := .closed {extra with ranges := some rows} false
     if n > 1 && (← independent inputs) then
       out := {out with deferred := (s,0,inputs,supply)::out.deferred}
     else
@@ -1026,7 +1084,7 @@ private def alternatives (ds : Array Entry) (start count : Nat) (idx : Index)
       if old.isEmpty then order := key::order
       table := table.insert key (.atom j::old)
   let names := order.reverse.map fun key => (table.getD key []).reverse
-  let (fixed,m) ← fixedOperands ds ds.size supply q a m
+  let (fixed,m) ← fixedOperands ds ds.size supply (s.depth-1) q a m
   if fixed.isEmpty then return (names,m)
   pay (names.length + fixed.length)
   return (names ++ fixed.map fun t => [t],m)
@@ -1218,8 +1276,9 @@ def scanGoal : Raw → List Nat → List Nat
 
 def goalNumbers (t : Raw) := scanGoal t []
 
-def available (seen : Std.HashMap Nat Nat) (stop : Nat) (goal : List Nat) (n : Nat) : Bool :=
-  decide (n < 2^256) && (seen[n]?.any (· < stop) || goal.contains n)
+def available (seen : Std.HashMap Nat Nat) (stop : Nat) (goal : List Nat)
+    (allowed : Nat → Bool) (n : Nat) : Bool :=
+  decide (n < 2^256) && (seen[n]?.any (· < stop) || goal.contains n || allowed n)
 
 -- Check literal provenance on the registered representative. Only
 -- application operands may use this site's written goal. An entire
@@ -1241,7 +1300,7 @@ def Verified (s : Schedule) (start : Nat) (rows : List Row) : Bool :=
     row.all fun c =>
       let whole := wholeLiteral c.term
       (!whole || decide (i < s.targets.length)) &&
-        everyLiteral (available seen stop (if whole then [] else goal)) c.term
+        everyLiteral (available seen stop (if whole then [] else goal) (guarded ds stop c.term)) c.term
 
 private def checked (g : Site) (ds : Array Entry) (start count : Nat)
     (c : Candidate) (test : Nat → Bool) : Bool :=
@@ -1269,8 +1328,8 @@ private theorem checked_eq (g : Site) (ds : Array Entry) (start count : Nat)
 -- These two indices are shared and lazy. A schedule of purely named
 -- applications forces neither the fact scan nor any goal index.
 private def accepts (seen : Thunk (Std.HashMap Nat Nat)) (stop : Nat)
-    (goal : Thunk (Std.HashSet Nat)) (whole : Bool) (n : Nat) :=
-  decide (n < 2^256) && (seen.get[n]?.any (· < stop) || (!whole && goal.get.contains n))
+    (goal : Thunk (Std.HashSet Nat)) (whole : Bool) (allowed : Nat → Bool) (n : Nat) :=
+  decide (n < 2^256) && (seen.get[n]?.any (· < stop) || (!whole && goal.get.contains n) || allowed n)
 
 def fused (s : Schedule) (start : Nat) (rows : List Row) : Bool :=
   let ds := s.decls.toArray
@@ -1288,7 +1347,7 @@ def fused (s : Schedule) (start : Nat) (rows : List Row) : Bool :=
         row.all fun c =>
           let whole := wholeLiteral c.term
           localCheck ds start count g c && (!whole || decide (i < count)) &&
-            checked {g with ty := c.actual} ds start count c (accepts seen stop goal whole)
+            checked {g with ty := c.actual} ds start count c (accepts seen stop goal whole (guarded ds stop c.term))
 
 private theorem no_literals {t : Raw} (plain : everyLiteral (fun _ => false) t)
     (test : Nat → Bool) : everyLiteral test t := by
@@ -1296,12 +1355,12 @@ private theorem no_literals {t : Raw} (plain : everyLiteral (fun _ => false) t)
 
 private theorem lazy_eq {rows : List Row} {row : Row} {c : Candidate}
     (mem : row ∈ rows) (chosen : c ∈ row) (seen : Std.HashMap Nat Nat) (stop : Nat)
-    (ls : List Nat) (whole : Bool) :
+    (ls : List Nat) (whole : Bool) (allowed : Nat → Bool) :
     let hasNum := fun x : Candidate => !everyLiteral (fun _ => false) x.term
     everyLiteral (accepts (Thunk.mk fun _ => seen) stop
-      (Thunk.mk fun _ => Std.HashSet.ofList ls) whole) c.term =
+      (Thunk.mk fun _ => Std.HashSet.ofList ls) whole allowed) c.term =
     everyLiteral (available (if rows.any (·.any hasNum) then seen else {}) stop
-      (if whole then [] else if row.any hasNum then ls else [])) c.term := by
+      (if whole then [] else if row.any hasNum then ls else []) allowed) c.term := by
   intro hasNum
   by_cases plain : everyLiteral (fun _ => false) c.term
   · rw [no_literals plain,no_literals plain]
@@ -1616,6 +1675,18 @@ private def augment (frame : Nat) (ds : Array Entry) (start count : Nat)
             let some full := moreCalls frame ds start count sites pins idx offers selected
               | return ← selected.table
             selected := full
+      if idx.natural && decisions then
+        -- Preserve every previously funded table before adding
+        -- legal operands from strict guards on this head's inputs.
+        if !wideTried && selected.table.isSome then
+          let some next := extend selected false | return ← selected.table
+          selected := next
+          wideTried := true
+        let offers := numbers ds sites (entries.getD []) fun ns =>
+          .closed {index with pairs := true, literals := some ns, ranges := some #[]} false
+        let some full := moreCalls frame ds start count sites pins idx offers selected
+          | return ← selected.table
+        selected := full
       continue
     if !binding && !idx.natural then continue
     if entries.isNone then

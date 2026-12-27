@@ -1,7 +1,8 @@
 import LFSequenceRowsSound
 
 /- A whole numeral must come from a strictly earlier declaration.
-   An operand may also use its own written goal, never a later one. -/
+   An operand may also use its own written goal or an applied
+   comparison bound in the type of its visible head. -/
 namespace No.LFSequencePlan
 set_option autoImplicit false
 open LFRelative (Entry InScope arrayPrefix)
@@ -109,6 +110,92 @@ private theorem scannedGoal {t : Raw} {tail : List Nat} (mem : n ∈ scanGoal t 
     exact (hb rest).imp_left Occurs.codomain
   | _ => exact .inr mem
 
+-- The comparison must appear after this natural in the same
+-- declaration, before the end of the applied prefix.
+def BoundAt (ty : Raw) (limit slot n : Nat) : Prop :=
+  ∃ q r k h, (Eliminators.telescope ty).1[slot]? = some (q,.nat) ∧
+    slot+k+1 < limit ∧
+    (Eliminators.telescope ty).1[slot+k+1]? =
+      some (r,.app (.app .lt (.var k)) (.num h)) ∧ n < h ∧ h < 2^256
+
+private theorem applied_eq (limit : Nat) (ty : Raw) :
+    applied limit ty = (Eliminators.telescope ty).1.take limit := by
+  induction limit generalizing ty with
+  | zero => simp [applied]
+  | succ n ih => cases ty <;> simp [applied,Eliminators.telescope,ih]
+
+private theorem upper_at {slot n limit ty}
+    (ok : (upper (applied limit ty) slot).any (n < ·)) :
+    BoundAt ty limit slot n := by
+  simp only [Option.any_eq_true] at ok
+  obtain ⟨h,hit,less⟩ := ok
+  unfold upper at hit
+  obtain ⟨_,field,hit⟩ := Option.bind_eq_some_iff.mp hit
+  split at hit <;> try contradiction
+  rename_i q
+  obtain ⟨⟨⟨r,t⟩,j⟩,mem,bound⟩ := List.mem_filterMap.mp (List.min?_mem hit)
+  have pos := List.mem_zipIdx_iff_getElem?.mp mem
+  dsimp only at bound pos
+  unfold boundAt at bound
+  split at bound <;> try contradiction
+  rename_i k value
+  split at bound <;> try contradiction
+  rename_i seen
+  cases bound
+  rw [applied_eq,List.getElem?_take] at pos field
+  split at pos <;> try contradiction
+  split at field <;> try contradiction
+  exact ⟨q,r,k,h,field,by omega,by rw [seen.1]; exact pos,of_decide_eq_true less,seen.2⟩
+
+private theorem unroll_eq (t : Raw) (xs : List Raw) :
+    unroll t xs = ((Eliminators.spine t).1, (Eliminators.spine t).2 ++ xs) := by
+  induction t generalizing xs <;> simp [unroll,Eliminators.spine, *]
+
+private theorem Occurs.present {t : Raw} (h : Occurs n t) : absent n t = false := by
+  induction h <;> simp [absent, *]
+
+theorem guarded_ok {ds : Array Entry} {stop n : Nat} {term : Raw}
+    (ok : guarded ds stop term n) :
+    ∃ i d xs, i < stop ∧ ds[i]? = some d ∧ Eliminators.spine term = (.atom (i+3),xs) ∧
+      .num n ∈ xs ∧ ∀ slot x, xs[slot]? = some x → Occurs n x →
+        x = .num n ∧ BoundAt d.ty xs.length slot n := by
+  unfold guarded at ok
+  simp only [unroll_eq,List.append_nil,Id.run] at ok
+  split at ok <;> try contradiction
+  rename_i i xs pair
+  split at ok <;> try contradiction
+  rename_i prior
+  cases eq : ds[i]? with
+  | none => simp [eq] at ok
+  | some d =>
+    simp [eq,pure,bind] at ok
+    refine ⟨i,d,xs,prior,eq,pair,ok.1.2,?_⟩
+    intro j x pos occ
+    have hit := ok.2 x j (List.mem_zipIdx_iff_getElem?.mpr pos)
+    unfold permitted at hit
+    split at hit
+    · exact ⟨by assumption, upper_at hit⟩
+    rw [occ.present] at hit
+    contradiction
+
+#print axioms guarded_ok
+
+-- The second premise only tightens the interval once applied.
+-- Each intervening product shifts the comparison's reference.
+#guard Id.run do
+  let lt := fun k h => Raw.app (.app .lt (.var k)) (.num h)
+  let inputs : Eliminators.Telescope :=
+    [(.zero,.nat),(.zero,.nat),(.many,lt 1 5),(.one,lt 2 3)]
+  let ds : Array Entry := #[⟨"a",.universe,[]⟩,
+    ⟨"f",Eliminators.products inputs (.atom 3),["pi","pi","arrow","arrow"]⟩]
+  let call := fun args => Eliminators.apps (.atom 4) args
+  let valid := fun args => guarded ds 2 (call args) 3
+  return upper inputs 0 == some 3 && (upper inputs 1).isNone &&
+    valid [.num 3,.num 1,.decide] && !valid [.num 3,.num 1] &&
+    !valid [.num 3,.num 1,.decide,.decide] && !valid [.num 3,.num 3,.decide] &&
+    !valid [.num 1,.num 3,.decide] && !valid [.num 3,.app (.atom 5) (.num 3),.decide] &&
+    !guarded ds 1 (call [.num 3,.num 1,.decide]) 3 && !guarded ds 2 (.num 3) 3
+
 def Earlier (s : Schedule) (stop n : Nat) :=
   ∃ j d, j < stop ∧ s.decls[j]? = some d ∧ InScope j d.ty ∧
     (∃ k, (arrayPrefix s.decls.toArray j).formed d.ty = some k) ∧ Observed d.ty n
@@ -117,9 +204,25 @@ def Written (s : Schedule) (start i n : Nat) :=
   ∃ g, siteAt s.decls.toArray s.queries.toArray start s.targets.length i = some g ∧
     Occurs n g.ty
 
-def SourceAt (s : Schedule) (start i n : Nat) :=
-  n < 2^256 ∧ (Earlier s (if i < s.targets.length then start+i else s.decls.length) n ∨
-    Written s start i n)
+-- Independent operands may exchange names. All other arguments
+-- retain their exact syntax and slot, including repeated literals.
+def SameSlots (xs ys : List Raw) :=
+  xs.length = ys.length ∧ ∀ (i : Nat) (x : Raw), (∀ k, x ≠ .atom k) → (xs[i]? = some x ↔ ys[i]? = some x)
+
+def SameSpine (a b : Raw) :=
+  (Eliminators.spine a).1 = (Eliminators.spine b).1 ∧
+    SameSlots (Eliminators.spine a).2 (Eliminators.spine b).2
+
+def EarlierGuard (s : Schedule) (stop n : Nat) (term : Raw) :=
+  ∃ j d xs, j < stop ∧ s.decls[j]? = some d ∧ InScope j d.ty ∧
+    (∃ k, (arrayPrefix s.decls.toArray j).formed d.ty = some k) ∧
+    Eliminators.spine term = (.atom (j+3),xs) ∧ .num n ∈ xs ∧
+    ∀ slot x, xs[slot]? = some x → Occurs n x →
+      x = .num n ∧ BoundAt d.ty xs.length slot n
+
+def SourceAt (s : Schedule) (start i n : Nat) (term : Raw) :=
+  let stop := if i < s.targets.length then start+i else s.decls.length
+  n < 2^256 ∧ (Earlier s stop n ∨ Written s start i n ∨ EarlierGuard s stop n term)
 end Numerals
 
 open Numerals (Earlier Written SourceAt Occurs everyLiteral)
@@ -128,8 +231,8 @@ variable {s : Schedule} {i n : Nat} {row : Row} {c : Candidate}
 private theorem Problem.checked_literal (p : Problem s)
     (atRow : p.rows[i]? = some row) (mem : c ∈ row)
     {term : Raw} (render : ∀ test, everyLiteral test term = everyLiteral test c.term)
-    (occ : Occurs n term) :
-    SourceAt s p.start i n ∧
+    (same : Numerals.SameSpine term c.term) (occ : Occurs n term) :
+    SourceAt s p.start i n term ∧
       (Numerals.wholeLiteral c.term → i < s.targets.length ∧ Earlier s (p.start+i) n) := by
   have observed := List.all_eq_true.mp (List.all_eq_true.mp p.observed (row,i)
     (List.mem_zipIdx_iff_getElem?.mpr atRow)) c mem
@@ -139,7 +242,7 @@ private theorem Problem.checked_literal (p : Problem s)
   simp only [Numerals.available,Bool.and_eq_true,Bool.or_eq_true,decide_eq_true_eq,
     Option.any_eq_true,List.contains_iff,List.size_toArray] at test
   obtain ⟨small,found⟩ := test
-  rcases found with found | written
+  rcases found with (found | written) | guardHit
   · obtain ⟨j,hit,lt⟩ := found
     split at hit
     · have seen := (Numerals.indexed hit).resolve_right (by simp)
@@ -163,18 +266,39 @@ private theorem Problem.checked_literal (p : Problem s)
     | some g =>
       simp [hit] at written
       have present := (Numerals.scannedGoal (tail:=[]) (t:=g.ty) written).resolve_right (by simp)
-      exact ⟨⟨small,.inr ⟨g,hit,present⟩⟩,fun h => False.elim (app h)⟩
+      exact ⟨⟨small,.inr (.inl ⟨g,hit,present⟩)⟩,fun h => False.elim (app h)⟩
+  · obtain ⟨j,d,xs,lt,slot,head,has,all⟩ := Numerals.guarded_ok guardHit
+    rw [List.getElem?_toArray] at slot
+    obtain ⟨_,formed⟩ := Option.isSome_iff_exists.mp p.formed
+    have checked := LFRelative.all_formed formed slot
+    rw [Nat.zero_add] at checked
+    obtain ⟨root,len,positions⟩ := same
+    rw [head] at root len positions
+    refine ⟨⟨small,.inr (.inr ⟨j,d,(Eliminators.spine term).2,lt,slot,checked.1,checked.2,
+      Prod.ext root rfl,?_,?_⟩)⟩,?_⟩
+    · obtain ⟨pos,get⟩ := List.mem_iff_getElem?.mp has
+      exact List.mem_of_getElem? ((positions pos (.num n) (by simp)).mpr get)
+    · intro i x found occurs
+      have named : ∀ k, x ≠ .atom k := by rintro _ rfl; cases occurs
+      rw [len]
+      exact all i x ((positions i x named).mp found) occurs
+    · intro whole
+      unfold Numerals.wholeLiteral at whole
+      split at whole <;> try contradiction
+      rename_i eq
+      simp [eq,Eliminators.spine] at head
 
 theorem Problem.operand_source (p : Problem s)
     (atRow : p.rows[i]? = some row) (mem : c ∈ row)
     {term : Raw} (render : ∀ test, everyLiteral test term = everyLiteral test c.term)
-    (occ : Occurs n term) : SourceAt s p.start i n :=
-  (p.checked_literal atRow mem render occ).1
+    (same : Numerals.SameSpine term c.term) (occ : Occurs n term) : SourceAt s p.start i n term :=
+  (p.checked_literal atRow mem render same occ).1
 
 theorem Problem.prior_num (p : Problem s)
     (atRow : p.rows[i]? = some row) (mem : c ∈ row) (eq : c.term = .num n) :
     i < s.targets.length ∧ Earlier s (p.start+i) n :=
-  (p.checked_literal atRow mem (term:=.num n) (by rw [eq]; exact fun _ => rfl) .here).2
+  (p.checked_literal atRow mem (term:=.num n) (by rw [eq]; exact fun _ => rfl)
+    (by rw [eq]; exact ⟨rfl,rfl,fun _ _ _ => Iff.rfl⟩) .here).2
     (by rw [eq]; rfl)
 
 #print axioms Numerals.source

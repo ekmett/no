@@ -1517,11 +1517,23 @@ definition bodies. A later fact or query cannot introduce a numeral
 for an earlier binding.
 
 For a literal in an application, [`Target.operand_source`](LFSequenceLiteralOpening.lean)
-allows a second source, the goal written at that very site. Thus
+also allows the goal written at that very site. Thus
 `mk : (0 i : nat) -> p i` can supply `mk 37` at `%query p 37` without
 an earlier occurrence of `37`. The planner reads the source pattern
 before filling its variables. [`Target.projected_operands`](LFSequenceLiteralOpening.lean)
 gives the same guarantee for the exact terms in a supplied graph.
+
+A [bounded argument](LFSequenceBounds.lean) can also come from a
+strict upper bound in the applied part of the same declaration.
+For `(0 j : nat) -> lt j 3 -> p j`, a call can use `0`, `1` or `2`.
+The planner follows the binder index past intervening fields and
+intersects the direct strict bounds on each slot. It checks the
+combined widths against 4,095 and charges for the whole expansion
+before allocating any interval. The extra pass preserves earlier
+names, supplied literals and named comparison proofs. Registration
+independently checks the source of each new operand. The
+[provenance proof](LFSequenceLiteralSource.lean) locates the actual
+natural slot and its later comparison in the checked declaration.
 
 A [template](LFSequenceTemplate.lean) can keep a literal fixed between
 varying arguments. For `send : a -> (0 k : nat) -> b k -> p k` at
