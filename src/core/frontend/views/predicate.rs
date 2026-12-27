@@ -408,15 +408,17 @@ impl Program {
 
     fn hypothetical(k: &mut Kernel, id: Id) -> Result<Option<Id>, String> {
         let mut ty = k.constant_type(id);
-        let mut higher = false;
+        // Only the resolution index calls this helper. A rigid fact
+        // without a telescope enters it precisely when projection failed.
+        let mut needs_lf = k.rigid_head(ty).is_some();
         loop {
             k.tick()?;
             let wh = k.whnf(ty)?;
             let Node::Pi(_, dom, body, binder) = k.node(wh) else {
-                return Ok(if higher { k.rigid_head(wh) } else { None });
+                return Ok(if needs_lf { k.rigid_head(wh) } else { None });
             };
-            if !higher {
-                higher = match binder {
+            if !needs_lf {
+                needs_lf = match binder {
                     crate::lf::Binder::Arrow => {
                         let domain = k.whnf(dom)?;
                         matches!(k.node(domain), Node::Pi(..))

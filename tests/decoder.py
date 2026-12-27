@@ -2338,6 +2338,33 @@ via : branch -> leaf -> alias h
         scoped = local + "z : u\nlift : ((0 a : type) -> (u -> u -> a) -o a) -> token\n"
         calls(scoped, "token", ["lift (a f => f z z)"], "")
 
+        # A lambda in an index leaves this fact without a first-order
+        # clause. The checked LF owner and any projected peer both count.
+        lift_key = "u : type\nt : type\nlift : (u -o u) -> t\n"
+        family_key = "accept : t -> type\nok : accept (lift (x => x))\n"
+        closed = lift_key + "pick : t = lift (x => x)\n" + family_key
+        calls(closed, "accept pick", ["ok"], "")
+        calls(closed + "out : type\nuse : accept pick -> out\n", "out", ["use ok"], "")
+        before = (lift_key + "bad : t\n%synth pick : t\n" + family_key +
+                  "%check ok : accept pick\npeer : accept pick\n")
+        calls(before, "accept pick", ["ok", "peer"], "pick = lift (x => x)")
+        assert run(before + "%query all accept pick") == ["accept pick"] * 2
+        absent = lift_key + "accept : t -> type\narg : t\n%query accept arg"
+        assert "undefined relation accept/1" in run(absent, "--bits", "-", error=True)
+
+        wrong = closed + "%query accept pick pick"
+        assert "undefined relation accept/2" in run(wrong, "--bits", "-", error=True)
+
+        # An open answer retains the lambda binder and the braces of
+        # applications inside its body. Replay the actual printed claim.
+        indexed = (lift_key + "id : {0 a : type} -> a -o a\naccept : t -> type\n"
+                   "ok : accept (lift (x => id {u} x))\n")
+        claim = indexed + "%query accept _"
+        proof.write_text("\n".join(run(claim, "--proof")) + "\n")
+        run(claim, "--verify-proof", proof)
+        answers = run(indexed + "%query all accept _")
+        assert [a for a in answers if a != "unresolved"] == run(claim)
+
         # A missing projection of a declared LF premise can yield.
         # The fact fixes an erased type that is not a scalar field.
         facts = local + "tag : type -> type\nkey : tag (not u)\n"

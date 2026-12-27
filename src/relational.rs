@@ -2066,6 +2066,18 @@ fn claim_text(
         *hidden = true;
         return Ok(None);
     }
+    // A captured lambda needs its original binder slots. Diagnostic
+    // pretty printing can leave loose de Bruijn indices in a claim.
+    if matches!(k.node(t), Lam(..)) {
+        if !query.visible_term(k, t)? {
+            *hidden = true;
+            return Ok(None);
+        }
+        let mut braces = HashSet::new();
+        mark_inferred(k, t, &mut braces)?;
+        let body = crate::synth::display_objects(k, t, &mut HashSet::new(), braces)?;
+        return Ok(Some(format!("({body})")));
+    }
     if !matches!(k.node(h), Const) || args.is_empty() {
         return Ok(Some(k.pretty(t, &mut Vec::new(), 256)));
     }
@@ -2225,18 +2237,26 @@ fn route(
         let mut pending = None;
         'families: for key in [Some(family), None] {
             for &id in program.resolution.get(&key).into_iter().flatten() {
-                match role(k, id, family)? {
+                let fact = match role(k, id, family)? {
                     Role::Reduced if k.spelling(id).is_some_and(|s| projected.contains(s)) => {
                         continue
                     }
-                    Role::Higher | Role::Reduced => (),
+                    Role::Higher | Role::Reduced => false,
+                    // Registration keeps a rigid, binder-free declaration
+                    // in this index only when it has no projected clause.
+                    Role::Direct
+                        if k.rigid_head(k.constant_type(id)) == Some(family)
+                            && program.has_lf_owner(canonical, arity) =>
+                    {
+                        true
+                    }
                     Role::Direct => continue,
                     Role::Unknown if program.excludes_open_result(name, id) => continue,
                     Role::Unknown => {
                         route.partial = true;
                         continue;
                     }
-                }
+                };
                 // A direct query can try this family immediately. Only
                 // a partial search or a decoder needs coverage of every arm.
                 if !coverage {
@@ -2244,6 +2264,11 @@ fn route(
                     break 'families;
                 }
                 if program.excludes(k, q, args, id, family)? {
+                    // A clash can exclude this proof without erasing
+                    // the only checked owner of the query family.
+                    if fact && clauses.peek().is_none() {
+                        route.active = true;
+                    }
                     continue;
                 }
                 route.active = true;

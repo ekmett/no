@@ -1389,6 +1389,14 @@ impl Query {
         lower_casts(&mut heap, &mut setup);
         (heap, setup)
     }
+    pub fn visible_term(&self, k: &mut Kernel, term: Id) -> Result<bool, String> {
+        crate::lf_parse::Candidates {
+            objects: &[],
+            scope: &self.scope,
+        }
+        .visible(k, term)
+    }
+
     pub fn in_scope(&self, name: &str) -> bool {
         crate::lf_parse::visible(&self.scope, name)
     }
