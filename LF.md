@@ -1197,10 +1197,13 @@ n m a x =>
     (k => zipWith cons)
 ```
 
-Try `no --bit-depth 3 examples/transpose.no`. Alongside this term,
-search finds a step with one more explicit argument,
-`k x' => zipWith cons x'`. Another branch reports `unresolved`.
-The two successful derivations remain available for replay.
+Try `no --synth-depth 1 --bit-depth 3 examples/transpose.no`.
+With one backward step, the fold's premises use short applications.
+Search also finds a step with one more explicit argument,
+`k x' => zipWith cons x'`. Both derivations remain available for replay.
+Other intervals report `unresolved`. A larger synthesis depth admits
+further applications in the premises. Exploring these choices can
+exhaust the step budget even when no solution has been found.
 
 The result family describes the accumulated columns after processing
 `i` rows. The base produces `m` empty columns. The step prepends each
@@ -1213,13 +1216,16 @@ of a head to at most two atomic arguments. It follows projections of
 additive offers in the context and signature. For example,
 [swap](examples/swap.no) synthesizes `x => <snd (x), fst (x)>`.
 Using both projections as arguments of one application would consume
-the offer twice. Search can also try one indexed
-eliminator. This tactic looks for a constant taking a linear input and
-an erased family, abstracts a local index out of the target, and fills
-nondependent premises using the smaller search. The prefix passes its residual to
-those premises. For example, changing both the width `m` and the length
-argument of `replicate` to quantity `1` yields the same transpose term.
-The fold consumes the matrix and the base case consumes the width.
+the offer twice.
+
+An indexed eliminator can also supply a premise. Search applies a
+visible constant to an available local input and an erased family.
+It forms the family by abstracting a local index from a first-order
+goal. The checked prefix passes its remaining resources to the
+nondependent premises. For example, the transpose term above also
+checks when both the width `m` and the length argument of `replicate`
+have quantity `1`. The fold consumes the matrix and the base case
+consumes the width.
 
 [Hypothetical search](examples/hypothetical.no) demonstrates a separate
 backward-chaining step. It matches the conclusion of a candidate against
@@ -1282,7 +1288,12 @@ premises. Introducing a lambda or pair costs no levels.
 Ordinary and [addressed search](#addressing-synthesis-choices) use the
 same depth bound. At zero, search can still try a head alone or
 applied to one or two atomic arguments. A nested premise inherits
-the remaining depth. This holds even if another rule for the same
+the remaining depth. An indexed elimination spends one level and
+passes the remainder to its premises. At depth zero the outer goal
+can still use an indexed prefix with short premises. A nested goal
+needs a level to introduce another indexed elimination.
+
+The same inherited bound applies when another rule for the same
 goal uses [higher-order LF resolution](#shared-unknowns-in-higher-order-judgments).
 
 A short application can determine a different implicit type from
@@ -1705,6 +1716,21 @@ widths](formal/RangeRefinement.lean) can differ by one cell at this
 second choice. An implicit `%apply` projection and the same explicit
 projection count once. Checking pairs can take quadratic work in the
 number of available atoms and uses the LF step budget.
+
+Search also follows `fst` and `snd` when a pair appears after implicit
+arguments. For example, save this as `controls.no`.
+
+```no
+%class controls t where
+  buttons : t & t
+
+%synth select : {0 t : type}, [controls t]. t
+```
+
+`no --bit-depth 2 controls.no` finds both `t => fst buttons` and
+`t => snd buttons`, up to binder names. The expected result fixes
+the type of each button. The local constraint supplies the instance.
+An ordinary argument before the pair still needs a value.
 
 Use [weighted draws and Luby restarts](RELATIONS.md#weighted-choices-and-restarts)
 to change the search distribution. In `exchange`, `--weight y=3` gives

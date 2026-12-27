@@ -260,6 +260,7 @@ struct Boundary {
 
 #[derive(Default)]
 struct Limits {
+    eliminators: Option<Rc<[Id]>>,
     resolution: bool,
     families: std::collections::HashMap<Id, bool>,
     support: Option<ports::Support>,
@@ -661,7 +662,13 @@ impl Search<'_> {
         while i < pending.len() {
             let (t, ty) = pending[i];
             i += 1;
-            let wh = self.k.whnf(ty)?;
+            // A projection can expose a pair after insertion of erased
+            // parameters and class evidence. Inspect only the shape.
+            // Replay will infer those arguments on the original head.
+            let mut wh = self.k.whnf(ty)?;
+            while let Pi(_, _, body, Binder::Implicit) = self.k.node(wh) {
+                wh = self.k.whnf(body)?;
+            }
             if let With(l, r) = self.k.node(wh) {
                 for (side, part) in [(true, l), (false, r)] {
                     let v = self.k.push(Proj(side, t));
@@ -901,7 +908,10 @@ impl Search<'_> {
     // interval between the plan and the checked extra applications.
     fn dispatch(&mut self, choice: Choice, goal: Id, atoms: &[Id]) -> Result<Option<Plan>, String> {
         if let Candidate::Rule(plan) = &choice {
-            if let Some(depth) = plan.depth {
+            if let Some(depth) = plan
+                .depth
+                .filter(|_| !matches!(self.k.node(plan.head), App(..)))
+            {
                 let short = self.short_choice(
                     plan.head,
                     atoms,
@@ -931,6 +941,22 @@ impl Search<'_> {
         let Some(family) = self.k.rigid_head(goal) else {
             return Ok(());
         };
+        // An indexed prefix has already established the family and its
+        // input. Try it before a rule still awaiting its first operand.
+        if choices.first().is_some_and(|choice| match choice {
+            Choice::Inferred { operands, .. } => operands.short.is_empty(),
+            Choice::Rule(plan) => {
+                plan.current().is_some() && !matches!(self.k.node(plan.head), App(..))
+            }
+        }) {
+            for (i, choice) in choices.iter().enumerate().skip(1) {
+                self.k.tick()?;
+                if matches!(choice,Choice::Rule(p) if matches!(self.k.node(p.head),App(..))) {
+                    self.address.as_mut().unwrap().0.prefer(i);
+                    return Ok(());
+                }
+            }
+        }
         for (i, choice) in choices.iter().enumerate() {
             let Candidate::Rule(plan) = choice else {
                 if i == 0 {
@@ -1443,15 +1469,17 @@ impl Search<'_> {
     ) -> Result<Vec<Choice>, String> {
         let Target(goal) = target;
         let mut choices = Vec::new();
+        // %apply can make a bare neutral elaborate to exactly the
+        // same projection as a later explicit fst or snd.
+        let mut seen = SpineSet::default();
         for &head in atoms {
             if goal != self.k.void() && !self.possible(head, 0, goal)? {
                 continue;
             }
-            if target.probe(self, head)?.is_some() {
+            if target.probe_once(self, head, Some(&mut seen))?.is_some() {
                 choices.push(Choice::Rule(Plan::new(head, Vec::new(), Vec::new(), None)));
             }
         }
-        let mut seen = SpineSet::default();
         let want = self.k.rigid_head(goal);
         // A closed family has its own reconstruction policy. During
         // ordinary backward search the reduced family of a premise can
@@ -1693,16 +1721,83 @@ impl Search<'_> {
         };
         Some(self.k.push(node))
     }
-    fn eliminate(&mut self, goal: Id, choices: &mut Vec<Choice>) -> Result<(), String> {
-        let d = self.domains.len();
-        for i in 0..d {
-            if self.grades[d - 1 - i] != Qty::One {
-                continue;
+    // Test only the visible shape of each declaration. Inserting
+    // implicits or reducing a flexible result can reveal a motive,
+    // so an uncertain head still receives a full prefix probe.
+    fn possible_eliminator(&mut self, head: Id) -> Result<bool, String> {
+        let mut ty = self.k.constant_type(head);
+        let mut input = None;
+        let mut carrier = None;
+        let mut depth = 0usize;
+        loop {
+            ty = self.k.whnf(ty)?;
+            match self.k.node(ty) {
+                Pi(q, dom, body, Binder::Implicit) => {
+                    if q == Qty::Many {
+                        if let Some(i) = self.carrier_var(dom) {
+                            carrier = depth.checked_sub(i);
+                        }
+                    }
+                    ty = body;
+                }
+                Pi(_, _, body, _) if input.is_none() => {
+                    input = Some(depth);
+                    ty = body;
+                }
+                Pi(Qty::Zero, dom, _, _) => {
+                    let kind = self.k.whnf(dom)?;
+                    return Ok(match self.k.node(kind) {
+                        Pi(_, _, TYPE, _) => true,
+                        Type | Kind => false,
+                        Var(i) if depth.checked_sub(i + 1) == input => false,
+                        _ => !self.k.fixed_under(kind, 0) && self.k.rigid_head(kind).is_none(),
+                    });
+                }
+                Pi(..) | Type | Kind => return Ok(false),
+                Var(i) if i < depth && carrier == Some(depth - i) => return Ok(false),
+                _ => return Ok(self.k.rigid_head(ty).is_none()),
             }
+            depth += 1;
+        }
+    }
+
+    fn eliminate(
+        &mut self,
+        goal: Id,
+        depth: Option<usize>,
+        choices: &mut Vec<Choice>,
+    ) -> Result<(), String> {
+        let d = self.domains.len();
+        if d == 0
+            || !matches!(
+                self.k.node(goal),
+                App(..) | Var(_) | Const | Num(_) | Integer(_)
+            )
+        {
+            return Ok(());
+        }
+        if self.limits.eliminators.is_none() {
+            let mut heads = Vec::new();
+            for &head in self.source.objects {
+                if self.possible_eliminator(head)? {
+                    heads.push(head);
+                }
+            }
+            self.limits.eliminators = Some(heads.into());
+        }
+        let heads = self.limits.eliminators.clone().unwrap();
+        if heads.is_empty() {
+            return Ok(());
+        }
+        let mut seen = SpineSet::checked(self.source.scope);
+        let live = !self.request.erased;
+        // The eliminator itself can erase its input. Only the checked
+        // application knows whether a local must still be live.
+        for i in 0..d {
             let x = self.k.push(Var(i));
-            for &f in self.source.objects {
+            for &f in heads.iter() {
                 let fx = self.k.push(App(f, x));
-                let Some((ty, _)) = self.probe(fx, None, None, true)? else {
+                let Some((ty, _)) = self.probe(fx, None, None, live)? else {
                     continue;
                 };
                 let wh = self.k.whnf(ty)?;
@@ -1728,12 +1823,24 @@ impl Search<'_> {
                     let hint = self.fresh("i");
                     let motive = self.k.lambda(hint, body);
                     let call = self.k.push(App(fx, motive));
-                    let Some((rest, residual)) = self.probe(call, None, None, true)? else {
+                    let Some((rest, residual)) = self.k.probe_once(
+                        call,
+                        None,
+                        Hypotheses {
+                            domains: &self.domains,
+                            givens: &self.givens,
+                            written: Some(self.written),
+                        },
+                        (&self.grades, live),
+                        Some(self.source.scope),
+                        Some(&mut seen),
+                    )?
+                    else {
                         continue;
                     };
                     let mut available = self.grades.clone();
                     residual.restrict(&mut available);
-                    self.premises(call, rest, goal, available, choices)?;
+                    self.premises(call, rest, goal, available, depth, choices)?;
                 }
             }
         }
@@ -1745,6 +1852,7 @@ impl Search<'_> {
         mut ty: Id,
         goal: Id,
         available: Vec<Qty>,
+        depth: Option<usize>,
         choices: &mut Vec<Choice>,
     ) -> Result<(), String> {
         let mut subgoals = Vec::new();
@@ -1764,7 +1872,12 @@ impl Search<'_> {
             // Arrow codomains cannot mention their anonymous binder.
             ty = self.k.subst(cod, TYPE)?;
         }
-        let plan = Plan::new(f, subgoals, available, None);
+        if !subgoals.iter().any(|p| p.grade == Qty::One)
+            && available[self.request.limit..].contains(&Qty::One)
+        {
+            return Ok(());
+        }
+        let plan = Plan::new(f, subgoals, available, depth);
         choices.push(Choice::Rule(plan));
         Ok(())
     }

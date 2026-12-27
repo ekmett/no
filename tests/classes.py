@@ -449,6 +449,58 @@ both a b = <step, step>
 
     alternatives(text, ["observe", "a => observe", "a x => observe x"])
 
+    # The type argument and the lexical dictionary precede an alias
+    # for a nested pair. Keep both injections of every projection.
+    packed = """pack : type -> type = t => (t & t) & t
+%class entry a where
+  bundle : pack a
+"""
+    target = "{0 a : type}, [entry a]. a + a"
+    nested = packed + f"%synth use : {target}\n"
+    paths = ["snd bundle", "fst (fst bundle)", "snd (fst bundle)"]
+    alternatives(nested, [f"a => {side} ({path})" for side in ("inl", "inr") for path in paths])
+    required = "a => inr (snd (fst bundle))"
+    alternatives(nested + f"valid : ({target}) -> type\nok : valid ({required})\nlater : valid use = ok\n",
+                 [required])
+    assert "budget_exhausted" in run(nested, "--steps", "1", "--bit-depth", "8")
+
+    # Projection cannot supply a missing dictionary, choose a phantom
+    # index, or skip an ordinary operand.
+    for declarations in (packed, "bundle : {0 i : item}. item & item\n",
+                         "bundle : item -o item & item\n"):
+        unavailable = "item : type\n" + declarations + "%synth use : item\n"
+        reject_proof(unavailable, "use = snd bundle")
+        run(unavailable, "--proof", reject=True)
+
+    # The witness of a dependent counter also sees inferred projections.
+    prefix = "item : type\ntoken : type -> type\n"
+    pair = "{0 t : type}. token t & token t"
+    counter = (prefix + f"bundle : {pair}\np : token item -> type\n"
+               "absent : not (p (snd bundle))\n%synth use : not ((0 x : token item) -> p x)\n")
+    alternatives(counter, ["counter (snd bundle) absent"])
+
+    # Both arms can share a linear source. Two arguments cannot.
+    shared = prefix + f"%synth use : ({pair}) -o token item & token item\n"
+    alternatives(shared, ["x => x"] + [f"x => <{a} x, {b} x>"
+                 for a in ("fst", "snd") for b in ("fst", "snd")])
+    consumed = (prefix + "out : type\njoin : token item -o token item -o out\n"
+                f"%synth use : ({pair}) -o out\n")
+    reject_proof(consumed, "use = x => join (fst x) (snd x)")
+    run(consumed, "--proof", reject=True)
+
+    # Automatic and explicit snd have the same graph. The eta
+    # expansion is a separate checked caller.
+    offer = """item : type
+out : type
+fn : type -> type = t => item & (t -o out)
+%apply fn = snd
+both : {0 t : type}. fn t
+%synth use : item -o out
+"""
+    for decl in (offer, offer.replace("{0 t : type}. fn t", "fn item")):
+        assert compile_proof(decl, "use = both") == compile_proof(decl, "use = snd both")
+        alternatives(decl, ["both", "x => both x"])
+
     # The result alone cannot fix the hidden type. Discover the type
     # through the shared address but always let replay insert evidence.
     family = """lamp : type

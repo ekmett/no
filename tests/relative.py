@@ -56,14 +56,14 @@ with tempfile.TemporaryDirectory() as tmp:
 
     # Both search paths must retain widening, including after an
     # application. The assumed eliminator keeps the claim relative.
-    for needed, given in (("int", "nat"), ("int", "(a -o nat) -o a"), ("void", "void")):
-        text = elimination(needed, given)
+    for given in ("nat", "(a -o nat) -o a"):
+        text = elimination("int", given)
         source.write_text(text)
         for options in ((), ("--bits", "-")):
             graph = run(no, "--proof-graph", *options, source)
             verify(text, graph)
             run(lean, "--verify-closed", source, dag, reject=True)
-            assert ("\nconst of_nat " if needed == "int" else "\ndef void ") in graph
+            assert "\nconst of_nat " in graph
 
     # On a real choice, only one address needs a conversion.
     text = """idx : type
@@ -85,7 +85,7 @@ elim : {0 n : idx} -> token n -o (0 p : idx -> type) -> int -o p n
     # A shorter caller may leave an arrow in the result. Retain each
     # graph, even when two callers agree after eta expansion.
     def addressed(text, depth, expected, *, cutoff=False):
-        flags = ("--synth-depth", str(depth))
+        flags = () if depth is None else ("--synth-depth", str(depth))
         rows = run(no, *flags, "--bit-depth", "8", source).splitlines()
         graphs = []
         unresolved = False
@@ -207,11 +207,24 @@ elim : {0 n : idx} -> token n -o (0 p : idx -> type) -> int -o p n
             assert run(check, "--compile-proof", term, source) == graph
             term.unlink()
 
-    # Void must carry its canonical body. Test an otherwise valid
-    # graph for an opaque sort and a body with the wrong grade.
+    # The short caller passes y directly. Deeper search can also
+    # instantiate y at the Church encoding of void before passing it.
     caller = "n x y => elim x (i => result i) y"
     text = elimination("void", "void")
     graph = compile_graph(text, caller)
+    expanded = compile_graph(text, "n x y => elim x (i => result i) (y (0 r : type. r))")
+    assert graph != expanded
+    for candidate in (graph, expanded):
+        assert "\ndef void " in candidate
+        dag.write_text(candidate)
+        run(lean, "--verify-closed", source, dag, reject=True)
+    assert run(no, "--synth-depth", "0", "--bits", "-", "--proof-graph", source) == graph
+    assert "need_bit" in run(no, "--bits", "-", "--proof-graph", source, reject=True)
+    assert run(no, "--proof-graph", source) in (graph, expanded)
+    addressed(text, None, {graph, expanded})
+
+    # Void must carry its canonical body. Test an otherwise valid
+    # graph for an opaque sort and a body with the wrong grade.
     opaque = "nothing : type\n" + elimination("nothing", "nothing")
     assumed = compile_graph(opaque, caller)
     verify(text, assumed.replace("const nothing ", "const void "), reject=True)

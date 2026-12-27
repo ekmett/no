@@ -190,13 +190,20 @@ fn short_indexed_premises_keep_widening_and_void() -> Result<(), String> {
             "{prefix}{elim} {want} -o p n\n\
              %synth go : (0 n : idx) -> token n -o {have} -o result n"
         );
-        let term = ordinary(&text, depth, fuel)?.0;
+        let term = ordinary(&text, Depth(0), fuel)?.0;
         let proof = format!("go = {term}\n");
-        assert_eq!(replay(&Default::default(), &text, &proof, fuel)?, 1);
         assert_eq!(
-            paid(&text, depth, "-", fuel)?,
+            paid(&text, Depth(0), "-", fuel)?,
             format!("- [0/1, 1/1) {proof}")
         );
+        let original = crate::lf_parse::compile_proof(&Default::default(), &text, &proof, fuel)?;
+        let (graphs, _) = graph_rows(&text, depth)?;
+        assert!(graphs.contains(&original));
+        if want == "void" {
+            // The source may also instantiate the erased parameter of
+            // the Church encoding of void explicitly.
+            assert_eq!(graphs.len(), 2);
+        }
     }
 
     // Both values work, in declaration order. The natural uses an
@@ -867,5 +874,109 @@ fn a_later_check_selects_the_original_dependent_choice() -> Result<(), String> {
     );
     let (answer, _) = ordinary(&constrained, depth, fuel)?;
     assert_eq!(checked(&constrained, &answer)?, right);
+    Ok(())
+}
+
+#[test]
+fn nested_eliminator_consumes_the_remaining_height() -> Result<(), String> {
+    let pre = "idx:type\ntoken:idx -> type\nresult:idx -> type\n\
+        elim:{0 n:idx}. token n -o (0 p:idx -> type) -> p n\nout:type\n";
+    let arg = "(0 n:idx) -> token n -o result n";
+    let proof = "make (n t => elim t (i => result i))";
+    for rule in [
+        format!("(0 x:{arg}) -> out"),
+        format!("({arg}) -o out"),
+        format!("({arg}) -> out"),
+    ] {
+        let src = format!("{pre}make : {rule}\n%synth chosen:out");
+        let graph = checked(&src, proof)?;
+        let fuel = crate::DEFAULT_STEPS;
+        assert!(ordinary(&src, Depth(1), fuel)?.0.starts_with("unresolved"));
+        assert_eq!(checked(&src, &ordinary(&src, Depth(2), fuel)?.0)?, graph);
+        assert!(graph_rows(&src, Depth(2))?.0.contains(&graph));
+    }
+    Ok(())
+}
+
+#[test]
+fn indexed_arguments_keep_their_continuations() -> Result<(), String> {
+    let pre = "idx:type\ntoken:idx -> type\nresult:idx -> type\n\
+        elim:{0 n:idx}. token n -o (0 p:idx -> type) -> p n\nout:type\n";
+    let arg = "(0 n:idx) -> token n -o result n";
+    let f = "(n y => elim y (i => result i))";
+    let dep = format!(
+        "{pre}p:({arg}) -> type\nvalid:p {f}\nmake:(1 x:{arg}) -> p x -o out\n%synth chosen:out"
+    );
+    let ctr = format!("{pre}no:not out\n%synth chosen:not ((f:{arg}) -> out)");
+    for (src, term) in [
+        (dep, format!("make {f} valid")),
+        (ctr, format!("counter {f} no")),
+    ] {
+        let graph = checked(&src, &term)?;
+        assert!(ordinary(&src, Depth(1), crate::DEFAULT_STEPS)?
+            .0
+            .starts_with("unresolved"));
+        assert!(graph_rows(&src, Depth(2))?.0.contains(&graph));
+    }
+    Ok(())
+}
+
+#[test]
+fn indexed_overlap_compares_completed_graphs() -> Result<(), String> {
+    let src="token:type -> type\nend:type\nz:end\nuse:{0 a:type}. token a -o (0 p:type -> type) -> end -o a\n\
+        %synth chosen:(0 a b c:type) -> token a -o a";
+    let (graphs, _) = graph_rows(src, Depth(2))?;
+    for motive in ["i", "a", "b", "c"] {
+        assert!(graphs.contains(&checked(
+            src,
+            &format!("a b c x => use x (i => {motive}) z")
+        )?));
+    }
+    Ok(())
+}
+
+#[test]
+fn indexed_subgoals_can_take_a_further_step() -> Result<(), String> {
+    let src = "a:type\nb:type\nc:type\nz:a\nf:a -o b\ng:b -o c\n\
+        idx:type\ntoken:idx -> type\nresult:idx -> type\n\
+        elim:{0 n:idx}. token n -o (0 p:idx -> type) -> c -o p n\nout:type\n\
+        make:((0 n:idx) -> token n -o result n) -o out\n%synth chosen:out";
+    let graph = checked(src, "make (n x => elim x (i => result i) (g (f z)))")?;
+    assert!(ordinary(src, Depth(2), crate::DEFAULT_STEPS)?
+        .0
+        .starts_with("unresolved"));
+    assert!(graph_rows(src, Depth(3))?.0.contains(&graph));
+    Ok(())
+}
+
+#[test]
+fn indexed_motives_overlap_with_explicit_type_choices() -> Result<(), String> {
+    let src = "token:type -> type -> type\n\
+        use:{0 a b : type}. token a b -o (0 f:type -> type) -> b\n\
+        %synth chosen:(0 a b:type) -> token a b -o b";
+    let (graphs, _) = graph_rows(src, Depth(1))?;
+    for value in ["i", "a", "b"] {
+        assert!(graphs.contains(&checked(
+            src,
+            &format!("a b x => use {{a}} x (i => {value})")
+        )?));
+    }
+    Ok(())
+}
+
+#[test]
+fn an_eliminator_can_erase_its_input() -> Result<(), String> {
+    let src = "idx:type\ntoken:idx -> type\nresult:idx -> type\n\
+        elim:{0 n:idx}. (0 t:token n) -> (0 p:idx -> type) -> p n\n\
+        out:type\nmake:((0 n:idx) -> (0 t:token n) -> result n) -o out\n%synth chosen:out";
+    let graph = checked(src, "make (n x => elim x (i => result i))")?;
+    assert!(graph_rows(src, Depth(2))?.0.contains(&graph));
+    let live = src.replacen("(0 t:token n) ->", "token n -o", 1);
+    let fuel = crate::DEFAULT_STEPS;
+    assert_eq!(checked(src, &ordinary(src, Depth(2), fuel)?.0)?, graph);
+    assert_eq!(
+        decode(&live, Depth(2), Mode::Tree(8), true, fuel)?,
+        "no_answer\n"
+    );
     Ok(())
 }

@@ -28,7 +28,8 @@ def run(source, reject=None, *, flags=(), caller=None):
         if reject is None:
             assert result.returncode == 0, (source[-450:], result.stderr)
         else:
-            assert result.returncode == 2 and reject in result.stderr, (
+            messages = (reject,) if isinstance(reject, str) else reject
+            assert result.returncode == 2 and any(m in result.stderr for m in messages), (
                 source[-450:], reject, result.returncode, result.stderr)
             if "--certify" in flags:
                 assert result.stdout == "", "a failed certificate escaped"
@@ -1160,16 +1161,28 @@ run(transpose.replace(", m : nat,",", 0 m : nat,"), "unresolved")
 width = transpose.replace(", m : nat,", ", 1 m : nat,")
 run(width, "unresolved")
 linear_width = width.replace("replicate : n : nat,", "replicate : 1 n : nat,")
-assert run(linear_width)[-1].endswith(" = " + answer)
-run(linear_width.replace("%synth transpose", "transpose").rstrip() + " = " + answer)
+linear_answer = run(linear_width)[-1].split(" = ", 1)[1]
+# Both the original witness and the new selection must remain ordinary
+# definitions at linear width. Their eta expansions can differ.
+for body in (answer, linear_answer):
+    run(linear_width.replace("%synth transpose", "transpose").rstrip() + " = " + body +
+        "\n%check transpose 2 3 nat : vec 2 (vec 3 nat) -o vec 3 (vec 2 nat)")
 run(library.split("replicate :")[0] + "%synth t : "+goal, "unresolved")
+one_step = ("--synth-depth", "1")
+# Isolate one indexed application with short premises. Further nested
+# applications can exhaust the budget when an operation is removed.
+one_answer = run(transpose, flags=one_step)[-1].split(" = ", 1)[1]
+run(library + "transpose : " + goal.strip() + " = " + one_answer +
+    "\n%check transpose 2 3 nat : vec 2 (vec 3 nat) -o vec 3 (vec 2 nat)")
 for name in ("fold","replicate","zipWith","nil","cons"):
     before, rest = library.split(name + " :",1)
     lines = rest.splitlines(keepends=True)[1:]
     while lines and lines[0].startswith(" "):
         lines.pop(0)
     reduced = before + "".join(lines)
-    run(reduced+"%synth t : "+goal, "unresolved")
+    missing = reduced+"%synth t : "+goal
+    run(missing, "unresolved", flags=one_step)
+    assert not run(missing, ("unresolved", "LF step budget exhausted"), flags=("--proof",))
 renamed = transpose
 for a,b in [("transpose","swap"),("fold","reduce"),("zipWith","combine"),
             ("replicate","copies"),("vec","block"),("nil","empty"),("cons","prepend")]:
@@ -1419,8 +1432,13 @@ for required, available in (("int", "(a -o nat) -o a"), ("void", "void"),
     claim = ("idx : type\na : type\nb : type\ntoken : idx -> type\nresult : idx -> type\n"
              f"elim : {{0 n : idx}} -> token n -o (0 p : idx -> type) -> {required} -o p n\n"
              f"%synth go : (0 n : idx) -> token n -o {available} -o result n")
-    graph = run(claim, flags=("--proof-graph",))
-    assert run(claim, flags=("--proof-graph", "--bits", "-")) == graph
+    graph = run(claim, flags=("--proof-graph", "--synth-depth", "0"))
+    assert run(claim, flags=("--proof-graph", "--synth-depth", "0", "--bits", "-")) == graph
+    reached = run(claim, flags=("--bit-depth", "6"))
+    graphs = [run(claim, flags=("--proof-graph", "--range", "--bits", line.split()[0]))
+              for line in reached if "go = " in line]
+    assert graph in graphs
+    assert run(claim, flags=("--proof-graph",)) in graphs
 
 # A left-over choice of erased argument has identical resources in
 # both branches, but only one choice makes the rest of the type work.

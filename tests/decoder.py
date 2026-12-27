@@ -1737,7 +1737,8 @@ later : (0 x y : int) ->
             reached[text] = (bits, right-left)
         assert len(graphs) == len(reached)
 
-        assert run(src, "--proof")[0] in reached
+        ordinary = flags if "--synth-depth" in flags else ()
+        assert run(src, *ordinary, "--proof")[0] in reached
         return reached
 
     dep=(examples/"dependent.no").read_text()
@@ -1959,12 +1960,19 @@ right : q y uy
         bits,lo,hi,proof=bounded(line)
         assert run(nested,"--range","--bits",bits,"--proof")==[proof]
     transpose=(examples/"transpose.no").read_text()
-    transposed = callers(transpose, allow_cutoffs=True)
+    # At one backward step the index tactic reaches its short premises.
+    # Replay every leaf there, then demand a checked answer in the larger tree.
+    transposed = callers(transpose, "--synth-depth", "1", allow_cutoffs=True)
+    def checked_transpose(*flags):
+        chosen = Path(directory) / "transpose.proof"
+        chosen.write_text("\n".join(run(transpose, *flags, "--proof")) + "\n")
+        assert run(transpose, "--verify-proof", chosen) == ["verified 1 LF obligation"]
+    checked_transpose("--bit-depth", "8")
     fold = "transpose = n m a x => fold x (i => vec m (vec i a)) (replicate m nil)"
     assert set(transposed) == {fold + " (k => zipWith cons)", fold + " (k x' => zipWith cons x')"}
     duplicate=transpose[transpose.index("zipWith :"):transpose.index("fold :")].replace("zipWith","alternate")
     tied=transpose.replace("zipWith :",duplicate+"zipWith :")
-    assert set(callers(tied, allow_cutoffs=True)) == set(transposed) | {
+    assert set(callers(tied, "--synth-depth", "1", allow_cutoffs=True)) == set(transposed) | {
         text.replace("zipWith", "alternate") for text in transposed}
     def inferred_spines():
         # A missing implicit is solved by one or two checked operands.
@@ -2165,7 +2173,7 @@ later : requires chosen = ok
         assert run(program,*flags,"--bits",bounded(row)[0])==[row]
     assert run(loop,"--luby","8","--steps","2048")[0].endswith(" p 7")
     assert run(exchange,"--luby","2","--steps","10")==["budget_exhausted"]
-    assert run(transpose, "--luby", "512", "--proof")[0] in transposed
+    checked_transpose("--luby", "512")
     # A restart with a single draw can still finish deterministic work.
     apply=(examples/"apply.no").read_text()
     applications = callers(apply)

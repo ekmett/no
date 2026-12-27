@@ -11,8 +11,9 @@ pub(super) struct Origin {
     pub height: Option<usize>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub(super) struct Overlap {
+    pub indexed: Vec<(Id, usize)>,
     origin: Option<Origin>,
     short: Vec<Id>,
 }
@@ -273,6 +274,7 @@ impl Search<'_> {
             plan.overlap = Some(Box::new(Overlap {
                 origin: open.origin,
                 short,
+                ..Overlap::default()
             }));
         }
         Ok(Some(plan))
@@ -315,6 +317,24 @@ impl Search<'_> {
             if let Ok(Some(other)) = inferred {
                 target.probe_once(self, other, Some(&mut seen))?;
             }
+        }
+        // An indexed prefix can reach the same checked application as
+        // a regular rule. Replay the remaining arguments in order.
+        'indexed: for &(mut prefix, tail) in &overlap.indexed {
+            let mut raw = plan.head;
+            let mut args = Vec::new();
+            for _ in 0..tail {
+                self.k.tick()?;
+                let App(f, x) = self.k.node(raw) else {
+                    continue 'indexed;
+                };
+                args.push(x);
+                raw = f;
+            }
+            for arg in args.into_iter().rev() {
+                prefix = self.k.push(App(prefix, arg));
+            }
+            target.probe_once(self, prefix, Some(&mut seen))?;
         }
         for &other in &overlap.short {
             target.probe_once(self, other, Some(&mut seen))?;
