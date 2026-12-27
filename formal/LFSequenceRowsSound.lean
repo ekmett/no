@@ -591,7 +591,7 @@ private theorem numeral_offered (p : Problem s)
     exact ⟨by simp [InScope,Eliminators.refs],_,.numeral,rfl⟩
   case atom v =>
     simp [Site.numeral,guard,Option.bind_eq_some_iff,List.all_eq_true] at proposed
-    obtain ⟨⟨_,inside⟩,ty,get,xs,ls,check,_,names,literals,same⟩ := proposed
+    obtain ⟨inside,ty,get,xs,ls,check,_,names,literals,same⟩ := proposed
     have eq : xs = c.needs := congrArg Candidate.needs same
     have nums : ls = c.literals := congrArg Candidate.literals same
     let past := history p.start ts count g.stop

@@ -532,6 +532,16 @@ with tempfile.TemporaryDirectory() as tmp:
     plan_for("p : nat -> type\npy : p 1\n%synth n : nat\n%query p n\n")
     readback(relative=True, expected_graph=run(no, "--proof-graph", source))
 
+    # The written slot stays n. The independent capture comes from
+    # the same fact as the proof, even when no named natural exists.
+    plan_for("a : type\nx : a\ny : a\np : nat -> a -> type\n"
+             "fact : p 1 x\n%synth n : nat\n%query p n X\n")
+    graph = run(no, "--proof-graph", source)
+    dag.write_text(graph)
+    words = run(lean, "--spine-values", dag, source)
+    assert readback(words, relative=True, expected_graph=graph) == "n = 1\n%check fact : (p n x)\n"
+    readback(relative=True, expected_graph=graph)
+
     # The chosen index and the independent arguments of a later call
     # must both survive projection, including the distinction between
     # an opaque natural and the numeral itself.

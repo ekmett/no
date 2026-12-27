@@ -150,7 +150,7 @@ def Site.numeral (g : Site) (rows : Array Entry) (start count : Nat) : Raw → O
     guard (g.binding ∧ g.ty = .nat ∧ n < 2^256)
     return ⟨.num n,.nat,[],false,true,none,none,none,0,[]⟩
   | .atom j => do
-    guard (g.pattern.isNone ∧ LFRelative.inScope g.stop (.atom j))
+    guard (LFRelative.inScope g.stop (.atom j))
     let ty ← Schema.prior rows g.stop j
     let (xs,ls) ← numeralMatch start g.stop g.ty ty
     guard (!ls.isEmpty)
@@ -168,13 +168,15 @@ def Site.registeredCandidate (g : Site) (rows : Array Entry) (start count : Nat)
 -- readings of the full spine, never a product of substitutions.
 private abbrev Captures := Array (Option Raw)
 
-private def fill : Raw → Raw → Captures → Option (Raw × Raw × Captures)
+private def fill (mixed : Bool) : Raw → Raw → Captures → Option (Raw × Raw × Captures)
   | .atom i, .atom _,b => some (.atom i,.atom i,b)
+  | .atom i,.num _,b => if mixed then some (.atom i,.atom i,b) else none
+  | .num i,.atom _,b => if mixed then some (.num i,.num i,b) else none
   | .num i, .num j,b =>
     if i = j ∧ i < 2^256 then some (.num i,.num i,b) else none
   | .app f x, .app g y,b => do
-    let (head,left,b) ← fill f g b
-    let (arg,right,b) ← fill x y b
+    let (head,left,b) ← fill mixed f g b
+    let (arg,right,b) ← fill mixed x y b
     return (.app head arg,.app left right,b)
   | .var i,t,b => do
     guard (LFRelative.Sequence.named t)
@@ -188,9 +190,9 @@ private def sameHead : Raw → Raw → Bool
   | .app f _,.app g _ => sameHead f g
   | _,_ => false
 
-private def instanceOf (g : Site) (q : Query) (ty : Raw) : Option (Site × Site) := do
+private def instanceOf (g : Site) (q : Query) (ty : Raw) (mixed := false) : Option (Site × Site) := do
   guard (sameHead q.goal ty)
-  let (a,b,_) ← fill q.goal ty (Array.replicate q.arity none)
+  let (a,b,_) ← fill mixed q.goal ty (Array.replicate q.arity none)
   return ({g with ty := a},{g with ty := b})
 
 -- Reserve comparisons before testing a head or scanning its arguments.
@@ -897,6 +899,49 @@ private def collect (ds : Array Entry) (start count : Nat) (sites : List Site)
   pay (2*(4095-room))
   return Applications.append old rev.reverse
 
+-- A fixed name or numeral may demand a comparison with a literal
+-- or name in the fact. A variable alone never creates such a demand.
+private def demand (ds : Array Entry) (start count : Nat) : Raw → Bool
+  | .app f (.atom i) =>
+    (decide (start+3 ≤ i ∧ i < start+3+count) && Schema.prior ds ds.size i == some .nat) ||
+      demand ds start count f
+  | .app _ (.num _) => true
+  | .app f (.var _) => demand ds start count f
+  | _ => false
+
+private def patterns (ds : Array Entry) (start count : Nat) (sites : List Site)
+    (old : List Row) : Work (List Row) := do
+  pay (sites.length + old.length)
+  let used := old.foldl (fun n row => n + row.length) 0
+  guard (used < 4095)
+  let mut room := 4095 - used
+  let mut rev := []
+  for g in sites do
+    let mut row := []
+    if let some q := g.pattern then
+      pay (weight q.goal)
+      if demand ds start count q.goal then
+        let scanCost := 1 + weight q.goal
+        for d in ds, i in [:ds.size] do
+          pay scanCost
+          unless sameHead q.goal d.ty do continue
+          let n := weight q.goal + weight d.ty
+          pay (n*(n+1))
+          let some (literal,first) := instanceOf g q d.ty true | continue
+          unless flat literal.ty do continue
+          let choices := if literal.ty = first.ty then [literal] else [first,literal]
+          for a in choices do
+            -- Pay for both local checks and their registration.
+            pay (2*(price a.ty + weight d.ty))
+            let some c := a.numeral ds start count (.atom (i+3)) | continue
+            let some captures := aliasNeeds ds start count q c.actual | continue
+            guard (room > 0)
+            room := room - 1
+            row := {c with captures := some captures} :: row
+    rev := row.reverse::rev
+  guard (room < 4095 - used)
+  return Applications.append old rev.reverse
+
 end Numerals
 
 private def positioned (frame start : Nat) (rows : List Row) (fuel : Nat) :
@@ -907,11 +952,19 @@ private def positioned (frame start : Nat) (rows : List Row) (fuel : Nat) :
     return (portWide frame start rows,fuel-fee)
   return (wide frame start rows,fuel)
 
+private def withPatterns (frame : Nat) (ds : Array Entry) (start count : Nat)
+    (sites : List Site) (old : List Row) (fuel : Nat) : Option (Layout start × Nat) := do
+  let (rows,left) ← (Numerals.patterns ds start count sites old).run fuel
+  let (some p,rest) ← positioned frame start rows left | failure
+  return (p,rest)
+
 private def withNumerals (frame : Nat) (ds : Array Entry) (start count : Nat)
     (sites : List Site) (pins : Schema.Pins) (old : List Row) (fuel : Nat) :
     Option (Layout start × Nat) := do
   guard (sites.any fun g => g.binding && g.ty == .nat)
   let (rows,left) ← (Numerals.collect ds start count sites pins old).run fuel
+  -- A first plan may need both the numeral and its open consumer.
+  if rows.any List.isEmpty then return ← withPatterns frame ds start count sites rows left
   let (some p,rest) ← positioned frame start rows left | failure
   return (p,rest)
 
@@ -957,10 +1010,13 @@ private def augment (frame : Nat) (ds : Array Entry) (start count : Nat)
   let some covered := choice | failure
   let some (choice,left,_) := extend covered.rows false rest | return covered
   let retained := choice.getD covered
-  unless used do
-    if let some (p,_) := withNumerals frame ds start count sites pins retained.rows left then
-      return p
-  return retained
+  let some (base,rest) := if used then some (retained,left)
+    else withNumerals frame ds start count sites pins retained.rows left | return retained
+  -- A mandatory pass which installed open numerals already covered
+  -- every eligible declaration at each open site.
+  if base.rows.any (fun r => r.any (fun c => c.captures.isSome && !c.literals.isEmpty)) then
+    return base
+  return ((withPatterns frame ds start count sites base.rows rest).map Prod.fst).getD base
 
 structure Problem (s : Schedule) where
   start : Nat
