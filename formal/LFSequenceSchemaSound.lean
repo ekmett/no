@@ -124,50 +124,108 @@ theorem eta {i g a b}
 #print axioms formed_ok
 
 open LFRelative.Meter (subst_ok)
-variable {fuel left : Nat} {h : Spine} {c : Kernel.Class}
+variable {fuel left start : Nat} {h : Spine} {c : Kernel.Class} {p out : Pins}
 
-private theorem exact_check (read : σ.infer t = some h) (matchTy : h.ty = ty) :
+def Holds (σ : Signature) (start : Nat) (p : Pins) : Prop :=
+  ∀ i j, p[i]? = some (some j) → 3 ≤ j → j < start+3 →
+    σ.agrees (.atom (start+3+i)) (.atom j)
+
+private theorem pin_ok {i j : Nat} (hit : pin start i j p = some out)
+    (ok : Holds σ start out) :
+    Holds σ start p ∧ σ.agrees (.atom i) (.atom j) := by
+  unfold pin at hit
+  obtain ⟨_,bounds,more⟩ := Option.bind_eq_some_iff.mp hit
+  simp [guard] at bounds
+  dsimp only at more
+  split at more <;> try contradiction
+  rename_i sz
+  obtain ⟨_,valid,done⟩ := Option.bind_eq_some_iff.mp more
+  cases done
+  constructor
+  · intro k v read lo hi
+    apply ok k v _ lo hi
+    rw [Array.getElem?_set]
+    split
+    · subst k
+      rw [Array.getElem?_eq_getElem sz] at read
+      unfold guard at valid
+      split at valid <;> try contradiction
+      grind
+    · exact read
+  · have h := ok (i-(start+3)) j (by simp) bounds.2.1 bounds.2.2
+    rw [Nat.add_sub_of_le bounds.1] at h
+    exact h
+
+private theorem compare_ok {a b : Raw} (hit : compareArgs start a b p = some out)
+    (ok : Holds σ start out) : Holds σ start p ∧ σ.agrees a b := by
+  induction a,b,p using compareArgs.induct generalizing out with
+  | case1 f i g j p ih =>
+    rw [compareArgs] at hit
+    obtain ⟨s,pre,more⟩ := Option.bind_eq_some_iff.mp hit
+    have ends : Holds σ start s ∧ σ.agrees (.atom i) (.atom j) := by
+      split at more
+      · subst j; cases more; exact ⟨ok,rfl⟩
+      split at more
+      · obtain ⟨earlier,h⟩ := pin_ok more ok
+        exact ⟨earlier,Eq.symm h⟩
+      · exact pin_ok more ok
+    have ⟨before,head⟩ := ih pre ends.1
+    refine ⟨before,?_⟩
+    rw [Signature.agrees,Eliminators.aliases.eq_2,Eliminators.aliases.eq_2]
+    have arg := ends.2
+    unfold Signature.agrees at head arg
+    rw [head,arg]
+  | case2 t p no =>
+    rw [compareArgs.eq_2 _ _ _ _ no,if_pos rfl] at hit
+    cases hit
+    exact ⟨ok,rfl⟩
+  | case3 t u p no ne =>
+    rw [compareArgs.eq_2 _ _ _ _ no,if_neg ne] at hit
+    contradiction
+
+private theorem exact_check (read : σ.infer t = some h) (matchTy : σ.agrees h.ty ty) :
     σ.check ty t = some h.flow := by
   have neutral : ∀ b, t ≠ .lam b := by
     rintro _ rfl
     simp [Signature.infer] at read
   rw [Signature.check.eq_2 _ _ _ _ neutral,read]
-  simp [Signature.fit,Signature.agrees,matchTy]
+  simp only [Option.bind_some, Signature.fit, if_pos matchTy]
 
 private theorem strict_ok (same : σ.globals = (arrayPrefix rows stop).globals)
-    (hit : strict rows stop σ.locals t fuel = some (h,left)) :
-    σ.infer t = some h ∧ left ≤ fuel := by
-  induction t generalizing fuel h left with
+    (hit : strict rows start stop σ.locals t fuel p = some (h,left,out))
+    (ok : Holds σ start out) :
+    σ.infer t = some h ∧ left ≤ fuel ∧ Holds σ start p := by
+  induction t generalizing fuel h left p out with
   | atom i =>
     rw [strict] at hit
     obtain ⟨ty,decl,done⟩ := Option.bind_eq_some_iff.mp hit
     cases done
-    simp [Signature.infer,same,prior_ok decl]
+    exact ⟨by simp [Signature.infer,same,prior_ok decl],Nat.le_refl _,ok⟩
   | var i =>
     rw [strict] at hit
     obtain ⟨_,_,more⟩ := Option.bind_eq_some_iff.mp hit
     obtain ⟨⟨q,a⟩,decl,more⟩ := Option.bind_eq_some_iff.mp more
     obtain ⟨n,_,done⟩ := Option.bind_eq_some_iff.mp more
     cases done
-    exact ⟨by simp [Signature.infer,decl], Nat.le_trans (Nat.le_of_lt n.property) (Nat.sub_le ..)⟩
+    exact ⟨by simp [Signature.infer,decl], Nat.le_trans (Nat.le_of_lt n.property) (Nat.sub_le ..),ok⟩
   | app f x ih ix =>
     rw [strict] at hit
-    obtain ⟨⟨head,n⟩,found,more⟩ := Option.bind_eq_some_iff.mp hit
+    obtain ⟨⟨head,n,p₁⟩,found,more⟩ := Option.bind_eq_some_iff.mp hit
     dsimp only at more
     split at more <;> try contradiction
     rename_i q a b prod
-    obtain ⟨⟨arg,m⟩,got,more⟩ := Option.bind_eq_some_iff.mp more
+    obtain ⟨⟨arg,m,p₂⟩,got,more⟩ := Option.bind_eq_some_iff.mp more
     obtain ⟨⟨dom,l⟩,domSub,more⟩ := Option.bind_eq_some_iff.mp more
     obtain ⟨⟨actual,r⟩,tySub,more⟩ := Option.bind_eq_some_iff.mp more
-    obtain ⟨_,eq,done⟩ := Option.bind_eq_some_iff.mp more
-    have eq : actual = dom := by simpa [guard] using eq
+    obtain ⟨_,cmp,done⟩ := Option.bind_eq_some_iff.mp more
     cases done
-    have agree : arg.ty = instantiate head.args 0 a :=
-      (subst_ok tySub).1.symm.trans (eq.trans (subst_ok domSub).1)
-    obtain ⟨headTy,fnCost⟩ := ih found
-    obtain ⟨argTy,argCost⟩ := ix got
+    dsimp only at domSub tySub
+    obtain ⟨after,agree⟩ := compare_ok cmp ok
+    obtain ⟨argTy,argCost,before⟩ := ix got after
+    obtain ⟨headTy,fnCost,priorOK⟩ := ih found before
+    rw [(subst_ok tySub).1,(subst_ok domSub).1] at agree
     have typed := exact_check argTy agree
-    constructor
+    refine ⟨?_,?_,priorOK⟩
     · rw [Signature.infer,headTy]
       simp [Signature.push,prod,typed]
     · have := (subst_ok tySub).2.2.2
@@ -176,56 +234,70 @@ private theorem strict_ok (same : σ.globals = (arrayPrefix rows stop).globals)
   | _ => contradiction
 
 private theorem sort_ok {ls : Eliminators.Telescope} (same : σ.globals = (arrayPrefix rows stop).globals)
-    (hit : sortOf rows stop ls ty fuel = some (c,left)) :
-    ({σ with locals := ls} : Signature).formed ty = some c ∧ left ≤ fuel := by
-  induction ls,ty,fuel using sortOf.induct generalizing c left with
+    (hit : sortOf rows start stop ls ty fuel p = some (c,left,out))
+    (ok : Holds σ start out) :
+    ({σ with locals := ls} : Signature).formed ty = some c ∧ left ≤ fuel ∧ Holds σ start p := by
+  induction ls,ty,fuel,p using sortOf.induct generalizing c left out with
   | case1 =>
     rw [sortOf] at hit
     cases hit
-    exact ⟨Signature.formed_universe _,Nat.le_refl _⟩
-  | case2 ls q a b fuel dom cod =>
+    exact ⟨Signature.formed_universe _,Nat.le_refl _,ok⟩
+  | case2 ls q a b fuel p dom cod =>
     rw [sortOf] at hit
-    obtain ⟨⟨d,n⟩,first,more⟩ := Option.bind_eq_some_iff.mp hit
+    obtain ⟨⟨d,n,p₁⟩,first,more⟩ := Option.bind_eq_some_iff.mp hit
     obtain ⟨_,grade,next⟩ := Option.bind_eq_some_iff.mp more
     have valid : d = .object ∨ q = .zero := by
       unfold guard at grade
       split at grade <;> first | assumption | contradiction
-    obtain ⟨domain,before⟩ := dom first
-    obtain ⟨body,after⟩ := cod n next
-    exact ⟨Signature.formed_pi.mpr ⟨⟨d,domain,valid⟩,body⟩,Nat.le_trans after before⟩
-  | case3 ls t fuel nu np =>
-    rw [sortOf.eq_3 _ _ _ _ _ nu np] at hit
-    obtain ⟨⟨head,n⟩,found,more⟩ := Option.bind_eq_some_iff.mp hit
+    obtain ⟨body,after,prev⟩ := cod n p₁ next ok
+    obtain ⟨domain,before,priorOK⟩ := dom first prev
+    exact ⟨Signature.formed_pi.mpr ⟨⟨d,domain,valid⟩,body⟩,Nat.le_trans after before,priorOK⟩
+  | case3 ls t fuel p nu np =>
+    rw [sortOf.eq_3 _ _ _ _ _ _ _ nu np] at hit
+    obtain ⟨⟨head,n,p₁⟩,found,more⟩ := Option.bind_eq_some_iff.mp hit
     obtain ⟨⟨actual,r⟩,tySub,more⟩ := Option.bind_eq_some_iff.mp more
     obtain ⟨_,eq,done⟩ := Option.bind_eq_some_iff.mp more
     have eq : actual = .universe := by simpa [guard] using eq
     cases done
-    obtain ⟨typed,spent⟩ := strict_ok (σ:={σ with locals := ls}) same found
-    exact ⟨Signature.formed_of_check (exact_check typed ((subst_ok tySub).1.symm.trans eq)),
-      by have := (subst_ok tySub).2.2.2; omega⟩
+    obtain ⟨typed,spent,priorOK⟩ := strict_ok (σ:={σ with locals := ls}) same found ok
+    exact ⟨Signature.formed_of_check (exact_check typed (by rw [Spine.ty,← (subst_ok tySub).1,eq]; rfl)),
+      by have := (subst_ok tySub).2.2.2; omega,priorOK⟩
 
-theorem classify_scope (hit : classify rows stop ty fuel = some (c,left)) : InScope stop ty := by
+theorem classifyWith_ok (hit : classifyWith rows start stop ty fuel p = some (c,left,out))
+    (ok : Holds σ start out) :
+    InScope stop ty ∧ ( {σ with globals := (arrayPrefix rows stop).globals, locals := []} :
+      Signature).formed ty = some c ∧ left < fuel ∧ Holds σ start p := by
+  unfold classifyWith at hit
+  obtain ⟨n,_,more⟩ := Option.bind_eq_some_iff.mp hit
+  obtain ⟨_,inside,next⟩ := Option.bind_eq_some_iff.mp more
+  obtain ⟨formed,spent,before⟩ := sort_ok
+    (σ:={σ with globals := (arrayPrefix rows stop).globals}) rfl next ok
+  exact ⟨inScope_iff.mp (by simpa [guard] using inside),formed,Nat.lt_of_le_of_lt spent n.property,before⟩
+
+private theorem unconditional (hit : classify rows stop ty fuel = some (c,left)) (s : Signature) :
+    InScope stop ty ∧ ({s with globals := (arrayPrefix rows stop).globals, locals := []} :
+      Signature).formed ty = some c ∧ left < fuel := by
   unfold classify at hit
-  obtain ⟨_,_,more⟩ := Option.bind_eq_some_iff.mp hit
-  obtain ⟨_,check,_⟩ := Option.bind_eq_some_iff.mp more
-  exact inScope_iff.mp (by simpa [guard] using check)
+  obtain ⟨⟨k,n,pins⟩,checked,done⟩ := Option.bind_eq_some_iff.mp hit
+  cases done
+  have noPins : Holds s 0 pins := by intro i j _ lo hi; omega
+  obtain ⟨inside,formed,spent,_⟩ := classifyWith_ok checked noPins
+  exact ⟨inside,formed,spent⟩
+
+theorem classify_scope (hit : classify rows stop ty fuel = some (c,left)) : InScope stop ty :=
+  (unconditional hit (arrayPrefix rows stop)).1
 
 theorem classify_ok (hit : classify rows stop ty fuel = some (c,left))
     (past : History) (size : past.size = stop) :
     (scope rows past).formed ty = some c := by
-  unfold classify at hit
-  obtain ⟨_,_,more⟩ := Option.bind_eq_some_iff.mp hit
-  obtain ⟨_,_,next⟩ := Option.bind_eq_some_iff.mp more
-  exact (sort_ok (σ:=scope rows past) (rows:=rows) (stop:=stop) (by rw [← size]; rfl) next).1
+  subst stop
+  exact (unconditional hit (scope rows past)).2.1
 
-theorem classify_lt (hit : classify rows stop ty fuel = some (c,left)) : left < fuel := by
-  unfold classify at hit
-  obtain ⟨n,_,more⟩ := Option.bind_eq_some_iff.mp hit
-  obtain ⟨_,_,next⟩ := Option.bind_eq_some_iff.mp more
-  exact Nat.lt_of_le_of_lt (sort_ok (σ:=arrayPrefix rows stop) rfl next).2 n.property
+theorem classify_lt (hit : classify rows stop ty fuel = some (c,left)) : left < fuel :=
+  (unconditional hit (arrayPrefix rows stop)).2.2
 
+#print axioms classifyWith_ok
 #print axioms classify_lt
-
 #print axioms classify_scope
 #print axioms classify_ok
 end No.LFSequencePlan.Schema

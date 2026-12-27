@@ -18,11 +18,11 @@ structure Bound (s : Schedule) (st : Buffer) (item : Item) (r : Root) : Prop whe
   due : ∃ rest, st.pending = r.ordinal :: rest
   exact : (∃ e : Entry, s.decls[r.ordinal]? = some e ∧ item.annotation = none ∧
     item.text.splitOn " " = ["bind",e.name,toString r.goal,toString r.value] ∧
-    st.graph.inspect r.goal = some (e.ty,e.binders)) ∨
+    st.graph.inspect r.goal = some (r.actual,e.binders) ∧ r.actual = e.ty) ∨
     (∃ q : Query, s.decls.length ≤ r.ordinal ∧ s.queries[r.ordinal-s.decls.length]? = some q ∧
       item.annotation = some q.pattern ∧
       item.text.splitOn " " = ["check",toString r.goal,toString r.value] ∧
-      st.graph.inspect r.goal = some (q.goal,[]))
+      st.graph.inspect r.goal = some (r.actual,[]) ∧ (q.arity = 0 → r.actual = q.goal))
   body : ∃ tags, st.graph.inspect r.value = some (r.term,tags) ∧ consumeTags r.term tags = some []
   size : r.frontier = st.graph.nodes.size
   boundary : r.frontier = max (frontier st) (max (r.goal+1) (r.value+1))
@@ -56,8 +56,8 @@ private theorem closed {more : List Nat} {x y : String}
     (hit : close (context s table) st i name a b = some r) :
     r.ordinal = i ∧ Bound s st item r := by
   simp [close,finish,context,guard,Option.bind_eq_some_iff] at hit
-  obtain ⟨e,here,⟨rfl,_⟩,lim,root,t,tags,val,check,rfl⟩ := hit
-  exact ⟨rfl,⟨more,due⟩,.inl ⟨e,here,mark,by simp [row,digits ax,digits by'],root⟩,
+  obtain ⟨e,here,⟨rfl,_⟩,lim,actual,shape,root,⟨rfl,same⟩,t,tags,val,check,rfl⟩ := hit
+  exact ⟨rfl,⟨more,due⟩,.inl ⟨e,here,mark,by simp [row,digits ax,digits by'],root,same⟩,
     ⟨tags,val,check⟩,rfl,by simpa using lim⟩
 
 private theorem answered {more : List Nat} {line x y : String}
@@ -67,8 +67,8 @@ private theorem answered {more : List Nat} {line x y : String}
     (hit : answer (context s table) st i line a b = some r) :
     r.ordinal = i ∧ Bound s st item r := by
   simp [answer,finish,context,guard,Option.bind_eq_some_iff] at hit
-  obtain ⟨late,q,here,rfl,lim,root,t,tags,val,check,rfl⟩ := hit
-  exact ⟨rfl,⟨more,due⟩,.inr ⟨q,late,here,mark,by simp [row,digits ax,digits by'],root⟩,
+  obtain ⟨late,q,here,rfl,lim,actual,shape,root,⟨rfl,same⟩,t,tags,val,check,rfl⟩ := hit
+  exact ⟨rfl,⟨more,due⟩,.inr ⟨q,late,here,mark,by simp [row,digits ax,digits by'],root,same⟩,
     ⟨tags,val,check⟩,rfl,by simpa using lim⟩
 
 private theorem change (hit : step (context s table) st item = some out) :
@@ -363,30 +363,31 @@ theorem authenticated {roots : List Root} (ok : read s dag = some roots) :
 -- lines and both inspected nodes at this query's position.
 theorem Authenticated.answer {roots : List Root} {q : Query}
     (auth : Authenticated s dag roots) (requested : s.queries[i]? = .some q) :
-    ∃ r ∈ roots, r.ordinal = s.decls.length + i ∧
+    ∃ r, roots[s.targets.length+i]? = .some r ∧ r.ordinal = s.decls.length + i ∧
     ∃ raw pre check post st tags,
       EventText.tableBody "NO-LF-1" dag 262144 = .some raw ∧
       raw = pre ++ q.pattern :: check :: post ∧
       check.splitOn " " = ["check",toString r.goal,toString r.value] ∧
-      (st : Buffer).graph.inspect r.goal = .some (q.goal,[]) ∧
+      (st : Buffer).graph.inspect r.goal = .some (r.actual,[]) ∧
+      (q.arity = 0 → r.actual = q.goal) ∧
       st.graph.inspect r.value = .some (r.term,tags) ∧ consumeTags r.term tags = .some [] := by
-  have present : s.decls.length + i ∈ roots.map Root.ordinal := by
-    rw [auth.slots,Schedule.slots]
-    apply List.mem_append_right
+  have present : (roots.map Root.ordinal)[s.targets.length+i]? = .some (s.decls.length+i) := by
     have lt := (List.getElem?_eq_some_iff.mp requested).choose
-    simp [List.mem_range',lt]
-  obtain ⟨r,mem,slot⟩ := List.mem_map.mp present
+    rw [auth.slots,Schedule.slots,List.getElem?_append_right (Nat.le_add_right ..),
+      Nat.add_sub_cancel_left,List.getElem?_range' lt,Nat.one_mul]
+  rw [List.getElem?_map] at present
+  obtain ⟨r,atRoot,slot⟩ := Option.map_eq_some_iff.mp present
   obtain ⟨raw,lines,table,st,input,_,_,same,_,_,_,_,_,_,all,_⟩ := auth.rows
-  obtain ⟨prior,item,atLine,bound⟩ := all r mem
+  obtain ⟨prior,item,atLine,bound⟩ := all r (List.mem_of_getElem? atRoot)
   obtain ⟨pre,post,eq,_⟩ := atLine.before
   obtain ⟨tags,val,rest⟩ := bound.body
-  rcases bound.exact with ⟨e,hit,_⟩ | ⟨q',_,hit,annotation,check,goal⟩
+  rcases bound.exact with ⟨e,hit,_⟩ | ⟨q',_,hit,annotation,check,goal,ground⟩
   · have := (List.getElem?_eq_some_iff.mp hit).choose
     omega
   rw [slot,Nat.add_sub_cancel_left] at hit
   cases Option.some.inj (requested.symm.trans hit)
-  refine ⟨r,mem,slot,raw,pre.flatMap Item.lines,item.text,post.flatMap Item.lines,prior,tags,
-    input,?_,check,goal,val,rest⟩
+  refine ⟨r,atRoot,slot,raw,pre.flatMap Item.lines,item.text,post.flatMap Item.lines,prior,tags,
+    input,?_,check,goal,ground,val,rest⟩
   rw [←same,eq,List.flatMap_append,List.flatMap_cons]
   simp [Item.lines,annotation]
 

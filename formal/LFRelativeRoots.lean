@@ -16,6 +16,7 @@ structure Root where
   value : Nat
   term : Raw
   frontier : Nat
+  actual : Raw
 
 namespace Roots
 
@@ -100,26 +101,30 @@ def node (ctx : Context) (st : Buffer) (i : Nat) (text : String) : Option State 
 def frontier (st : Buffer) :=
   (st.previous.head?.map Root.frontier).getD 0
 
-def finish (st : Buffer) (i a b : Nat) (goal : Raw) (binders : List String) :
+-- The graph supplies the goal separately from the public query
+-- template. A ground query, like a binding, must match it exactly.
+-- Open queries are instantiated and checked at the completed prefix.
+def finish (st : Buffer) (i a b : Nat) (goal : Raw) (binders : List String) (arity : Nat) :
     Option Root := do
   guard (st.graph.nodes.size = max (frontier st) (max (a+1) (b+1)))
-  guard (st.graph.inspect a = some (goal,binders))
+  let (actual,shape) ← st.graph.inspect a
+  guard (shape = binders ∧ (arity = 0 → actual = goal))
   let (term,tags) ← st.graph.inspect b
   guard (consumeTags term tags = some [])
-  return ⟨i,a,b,term,st.graph.nodes.size⟩
+  return ⟨i,a,b,term,st.graph.nodes.size,actual⟩
 
 def close (ctx : Context) (st : Buffer) (i : Nat) (name : String) (a b : Nat) :
     Option Root := do
   let e ← ctx.entries[i]?
   guard (e.name = name ∧ LFSyntax.constantName name)
-  finish st i a b e.ty e.binders
+  finish st i a b e.ty e.binders 0
 
 def answer (ctx : Context) (st : Buffer) (i : Nat) (line : String) (a b : Nat) :
     Option Root := do
   guard (ctx.entries.size ≤ i)
   let q ← ctx.queries[i-ctx.entries.size]?
   guard (line = q.pattern)
-  finish st i a b q.goal []
+  finish st i a b q.goal [] q.arity
 
 -- Parse an annotation and the immediately following check as one
 -- event. The physical line limit is checked before pairing.

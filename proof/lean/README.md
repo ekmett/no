@@ -192,10 +192,26 @@ The final function must use its input once. Lean checks the types
 using the earlier definitions in the public graph. The integer plan
 checks usage for those derivations.
 
-The writer checks a chronological `NO-EVENTS-3` table covering all
-bindings. The public plan includes the graph and the extracted LF
-source in order. Changing an earlier definition can change the
-statement even if the usage assignment stays the same.
+A public graph can also answer a query with variables. For example,
+suppose `x : a`, `p : a -> a -> type` and `xx : p x x`. The request
+`%synth pick : a` followed by `%query p X X` admits
+
+```
+pick = x
+%check xx : p pick x
+```
+
+The answer is public and closed. Both occurrences of `X` agree because
+`pick` unfolds to `x`. Repeated uses of a variable must agree in type
+and value within a query. Each `_` is fresh. The
+[source-only planner](#terminal-ground-queries) currently requires
+fully specified query goals.
+
+The writer checks a chronological `NO-EVENTS-3` table covering the
+bindings followed by every query answer in order. The public plan
+includes the graph and the extracted LF source. Changing an earlier
+definition or renaming a query variable can change the statement even
+if the usage assignment stays the same.
 
 Source and graph are each limited to 256 KiB. Rows are limited to
 4 MiB. Only the source path selects literate syntax. The usual plan
@@ -416,10 +432,11 @@ query. It leaves open whether `py` or `alt` supplies the first proof.
 Query proofs introduce no new names. This route requires fully
 specified typed goals. It excludes answer variables and `%query all`.
 
-The planner also checks that each query is well formed before choosing
-the bindings. For example, if `r : (0 u : a) -> p u -> type`, the query
-`r item py` needs `py : p item`. This source-only check can decline it
-even when a supplied graph with `item = y` passes `--verify-relative`.
+Forming a query can itself constrain a choice. For example, if
+`r : (0 u : a) -> p u -> type`, using `py` in `%query r item py`
+requires it to have type `p item`. The plan can require `item` to
+unfold directly to `y`. An indirect choice through another binding
+that also unfolds to `y` exceeds this one-step formation check.
 
 ### One caller satisfying open equations
 

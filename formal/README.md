@@ -1218,12 +1218,28 @@ allowance.
 
 The reader collects `%query` fields in source order and resolves them
 against the completed signature. A query can refer to a later name.
-A synthesis binding still cannot. The ground fragment requires fully
-applied user names, including nested arguments and explicit braces
-at hidden positions. It excludes logical variables, omitted arguments,
-arithmetic, public markers and exhaustive enumeration. The graph must
-give the exact ground pattern immediately before the corresponding
+A synthesis binding still cannot. In the pattern, apply declared
+names fully and write every implicit argument in braces. The graph
+must give the exact pattern immediately before the corresponding
 `check` roots.
+
+An open query may put an uppercase variable or `_` in an operand
+position. [`Requested.slots`](LFRelativeSlots.lean) recovers the
+left-to-right order. [`Numbered.first`](LFRelativeSlots.lean) gives a
+fresh slot to each wildcard and the first occurrence of each name.
+Further occurrences of a name share that slot within this query.
+There are at most 256 distinct variable spellings per query,
+counting `_` once.
+
+The [matcher](LFRelativePattern.lean) walks the submitted goal.
+It instantiates each successive domain with the actual operands and
+checks captured terms made from user names and applications. A
+[repeated capture](LFRelativeCapture.lean) must agree with the first
+capture by conversion of both its type and its value. Substitution
+and conversion share the remaining sequence budget. Ground patterns
+retain their exact goal comparison. Neither route infers a missing
+hidden argument or accepts arithmetic, public markers or exhaustive
+enumeration.
 
 Only sequence rows enable lambda operands in [source types](LFRelativeSource.lean).
 A group of identifiers followed by `=>`, optionally introduced by `λ`,
@@ -1287,6 +1303,27 @@ bodies. A [resolved index](ChoiceResolved.lean) follows earlier names
 until it encounters an opaque declaration, an application or a
 lambda. That declaration identifies the index. The original term
 stays in its own row.
+
+A ground query can also compare nested applications under the same
+heads. For example, this plan admits `step` by choosing `x` for `pick`.
+
+```no
+a : type
+x : a
+y : a
+p : a -> type
+f : a -o a
+step : p (f x)
+%synth pick : a
+%query p (f pick)
+```
+
+Each occurrence of `pick` must use that same choice. The
+[matching proof](LFSequenceRowsSound.lean) combines the argument
+equalities by application congruence. It never assumes that `f` is
+injective. Different application heads or shapes do not match, and
+the planner does not expand definitions to expose a matching shape.
+This comparison adds no new forms of candidate terms.
 
 The plan stores local equalities and their auxiliary positions,
 without a table of complete answers. Only the binding block supplies
@@ -1867,7 +1904,7 @@ formal/.lake/build/bin/no-lean --verify-events "$d/rows" "$d/dag" "$p"
 ```
 
 The [event selector](LFRelativeJoint.lean) uses the source before
-interpreting the graph. For [several bindings or ground queries](#several-bindings-in-one-graph),
+interpreting the graph. For [several bindings or typed queries](#several-bindings-in-one-graph),
 the same commands use [`NO-EVENTS-3`](../BACKEND.md#event-rows-for-several-bindings).
 A failed sequence check cannot fall back to a single goal. The host
 checks each term under the preceding definitions. `--verify-events`

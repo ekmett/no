@@ -17,10 +17,10 @@ abbrev Requests := List (Nat × Nat)
 
 -- Keep distinct earlier names, even when their bodies agree. Only
 -- operand positions may need conversion. Family heads remain fixed.
-def matchType (start stop : Nat) : Raw → Raw → Option Requests
+def matchSpines (start stop : Nat) (nested : Bool) : Raw → Raw → Option Requests
   | .atom i,.atom j => if i = j then some [] else none
   | .app f (.atom i),.app g (.atom j) => do
-    let xs ← matchType start stop f g
+    let xs ← matchSpines start stop nested f g
     if i = j then return xs
     else
       guard (i < stop+3 ∧ j < stop+3 ∧ 3 ≤ i ∧ 3 ≤ j)
@@ -28,10 +28,19 @@ def matchType (start stop : Nat) : Raw → Raw → Option Requests
       else
         guard (start+3 ≤ j)
         return (j-(start+3),i)::xs
+  | .app f (.app h x),.app g (.app k y) => do
+    guard nested
+    let xs ← matchSpines start stop nested f g
+    let ys ← matchSpines start stop nested (.app h x) (.app k y)
+    return ys ++ xs
   | .pi q a b,.pi r x y => do
     guard (q = r)
-    return (← matchType start stop a x) ++ (← matchType start stop b y)
+    return (← matchSpines start stop nested a x) ++ (← matchSpines start stop nested b y)
   | _,_ => none
+
+-- Generated applications require nominal domains and codomains.
+-- Keep their preflight and head scans on the original flat grammar.
+abbrev matchType (start stop : Nat) := matchSpines start stop false
 
 structure Candidate where
   term : Raw
@@ -70,13 +79,15 @@ def result (rows : Array Entry) (start stop : Nat) : Raw → Option (Raw × Requ
 def forwardOnly (start : Nat) : Raw → Raw → Bool
   | .app f (.atom i),.app g (.atom j) =>
     (i == j || decide (start+3 ≤ i)) && forwardOnly start f g
+  | .app f (.app h x),.app g (.app k y) =>
+    forwardOnly start (.app h x) (.app k y) && forwardOnly start f g
   | .pi _ a b,.pi _ x y => forwardOnly start a x && forwardOnly start b y
   | _,_ => true
 
 def offer (rows : Array Entry) (start stop : Nat) (goal t : Raw) (binding : Bool) : Option Candidate := do
   guard (LFRelative.inScope stop t)
   let (ty,domain) ← result rows start stop t
-  let asks ← matchType start stop goal ty
+  let asks ← matchSpines start stop (!binding) goal ty
   let direct := domain.isEmpty && forwardOnly start goal ty &&
     asks.all (fun (i,j) => asks.lookup i == some j)
   return ⟨t,domain ++ asks,direct,binding⟩
@@ -153,24 +164,28 @@ def Batch.add (b : Batch) (choice : Option Candidate) : Option Batch := do
   guard (direct ≤ 4095)
   return { b with direct, count := b.count + 1, current := c::b.current }
 
-def propose (rows : Array Entry) (start count : Nat) (goals : List Site) (expanded : Bool) :
+def propose (rows : Array Entry) (start count : Nat) (goals : List Site) (expanded : Bool)
+    (pins : Schema.Pins) :
     Option (List Row) := do
   let mut acc := Batch.mk 0 0 [] []
-  for g in goals do
-    let stop := g.stop
-    for i in [:stop] do
-      let head := Raw.atom (i+3)
-      let ty := (← rows[i]?).ty
-      acc ← acc.add (g.candidate rows start count head)
-      if let .pi _ a b := ty then
-        if terminal g.ty then
-          if terminal b && (expanded || forwardOnly start g.ty b) &&
-              (matchType start stop g.ty b).isSome then
-            for j in [:stop] do
-              if !expanded && (← rows[j]?).ty != a then continue
-              acc ← acc.add (g.candidate rows start count (.app head (.atom (j+3))))
-        else
-          acc ← acc.add (g.candidate rows start count (.lam (.app head (.var 0))))
+  for g in goals, i in [:goals.length] do
+    if let some j := pins[i]?.join then
+      acc ← acc.add (g.candidate rows start count (.atom j))
+    else
+      let stop := g.stop
+      for i in [:stop] do
+        let head := Raw.atom (i+3)
+        let ty := (← rows[i]?).ty
+        acc ← acc.add (g.candidate rows start count head)
+        if let .pi _ a b := ty then
+          if terminal g.ty then
+            if terminal b && (expanded || forwardOnly start g.ty b) &&
+                (matchType start stop g.ty b).isSome then
+              for j in [:stop] do
+                if !expanded && (← rows[j]?).ty != a then continue
+                acc ← acc.add (g.candidate rows start count (.app head (.atom (j+3))))
+          else
+            acc ← acc.add (g.candidate rows start count (.lam (.app head (.var 0))))
     guard (!acc.current.isEmpty)
     acc := {acc with current := [], earlier := acc.current.reverse :: acc.earlier}
   return acc.earlier.reverse
@@ -200,12 +215,29 @@ def remaining (s : Schedule) (finish : Nat) : List Site :=
   ((s.decls.drop finish).zipIdx finish).map (fun (d,i) => ⟨i,d.ty,true⟩) ++
     s.queries.map fun q => ⟨s.decls.length,q.goal,false⟩
 
-def validate (ds : Array Entry) : List Site → Nat → Option Nat
-  | [],fuel => some fuel
-  | g::gs,fuel => do
-    let (k,left) ← Schema.classify ds g.stop g.ty fuel
+-- Only query sites may add obligations. A trailing declaration
+-- must still pass formation independently of all selected bodies.
+def inspectSite (ds : Array Entry) (start : Nat) (g : Site) (fuel : Nat)
+    (pins : Schema.Pins) : Option (Kernel.Class × Nat × Schema.Pins) := do
+  if g.binding then
+    let (c,left) ← Schema.classify ds g.stop g.ty fuel
+    return (c,left,pins)
+  Schema.classifyWith ds start g.stop g.ty fuel pins
+
+def validate (ds : Array Entry) (start : Nat) :
+    List Site → Nat → Schema.Pins → Option (Nat × Schema.Pins)
+  | [],fuel,p => some (fuel,p)
+  | g::gs,fuel,p => do
+    let (k,left,next) ← inspectSite ds start g fuel p
     guard (g.binding ∨ k = .object)
-    validate ds gs left
+    validate ds start gs left next
+
+-- Check the final rows after either lowering, before publication.
+def pinned (pins : Schema.Pins) (rows : List Row) : Bool :=
+  rows.zipIdx.all fun (row,i) =>
+    match pins[i]?.join with
+    | none => true
+    | some j => row.all fun c => decide (c.term = .atom j)
 
 inductive Tier where
   | immediate
@@ -246,7 +278,9 @@ structure Problem (s : Schedule) where
   order : s.targets = List.range' start s.targets.length
   bound : start + s.targets.length ≤ s.decls.length
   size : rows.length = s.targets.length + s.queries.length
-  ready : ∃ fuel, (validate s.decls.toArray (remaining s (start+s.targets.length)) fuel).isSome
+  ready : ∃ fuel init rem pins,
+    validate s.decls.toArray start (remaining s (start+s.targets.length)) fuel init = some (rem,pins) ∧
+    pins.size ≤ s.targets.length ∧ pinned pins rows
   formed : (LFRelative.formation s.decls.toArray s.decls 0 LFRelative.allowance).isSome
   checked : registered s start rows
   reduced : ChoiceRelation.Partial.Reduction
@@ -257,22 +291,26 @@ def Problem.sizes {s : Schedule} (p : Problem s) := p.reduced.sizes
 def Problem.tests {s : Schedule} (p : Problem s) := p.reduced.tests
 
 def compile (s : Schedule) (frame : Nat) : Option (Problem s) := do
+  guard (s.queries.all fun q => q.arity == 0)
   let start := s.targets.head?.getD s.decls.length
   let count := s.targets.length
   guard (count + s.queries.length ≤ 4095)
   let ds := s.decls.toArray
   if order : s.targets = List.range' start count ∧ start + count ≤ s.decls.length then
     let ⟨left,formed⟩ ← (LFRelative.formation ds s.decls 0 LFRelative.allowance).attach
-    let ⟨rem,ready⟩ ← (validate ds (remaining s (start+count)) left).attach
+    let cells := if s.queries.isEmpty then 0 else count
+    guard (cells ≤ left)
+    let ⟨(rem,pins),ready⟩ ←
+      (validate ds start (remaining s (start+count)) (left-cells) (Array.replicate cells none)).attach
     let goals ← (List.range (count+s.queries.length)).mapM
       (siteAt ds s.queries.toArray start count)
     let expanded ← reserve ds start goals rem
-    let all ← propose ds start count goals expanded
+    let all ← propose ds start count goals expanded pins
     let ⟨tier,rs,p,ok⟩ ← place frame start expanded all
     if h : rs.length = count + s.queries.length then
-      if c : registered s start rs then
-        return ⟨_,rs,order.1,order.2,h,⟨_,Option.isSome_iff_exists.mpr ⟨_,ready⟩⟩,
-          Option.isSome_iff_exists.mpr ⟨_,formed⟩,c,p,tier,ok⟩
+      if c : registered s start rs ∧ pins.size ≤ count ∧ pinned pins rs then
+        return ⟨_,rs,order.1,order.2,h,⟨_,_,_,_,ready,c.2⟩,
+          Option.isSome_iff_exists.mpr ⟨_,formed⟩,c.1,p,tier,ok⟩
     failure
   else failure
 
@@ -293,6 +331,15 @@ def history (start : Nat) (ts : List Raw) (i endPos : Nat) :
   (List.replicate start none ++ (ts.take i).map some ++
     List.replicate (endPos-(start+i)) none).toArray
 
+-- The source-only table does not stand in for a submitted
+-- instantiation of a logical query variable.
+theorem compile_ground {s : Schedule} {frame : Nat} {p : Problem s}
+    (hit : compile s frame = some p) : ∀ q ∈ s.queries, q.arity = 0 := by
+  unfold compile at hit
+  obtain ⟨_,valid,_⟩ := Option.bind_eq_some_iff.mp hit
+  simpa [guard,List.all_eq_true] using valid
+
+#print axioms compile_ground
 #print axioms compile
 #print axioms choose
 #print axioms positions

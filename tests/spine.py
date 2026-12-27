@@ -254,6 +254,23 @@ with tempfile.TemporaryDirectory() as tmp:
     dag.write_text(graph)
     readback(run(lean, "--spine-values", dag, source), relative=True, expected_graph=graph)
 
+    # Both operands refer to one chosen name. Rigid application heads
+    # must agree. A proof demanding two different bodies cannot be used.
+    index = ("a : type\nx : a\ny : a\np : a -> type\n"
+             "join : a -> a -> a\nalt : a -> a -> a\n")
+    ask = "%synth pick : a\n%query p (join pick pick)\n"
+    plan_for(index + "left : p (join x x)\nright : p (join y y)\n" + ask)
+    readback(relative=True)
+    for pick, proof in (("x", "left"), ("y", "right")):
+        term.write_text(f"pick = {pick}\n%check {proof} : (p (join pick pick))\n")
+        graph = run(check, "--compile-proof", term, source)
+        dag.write_text(graph)
+        readback(run(lean, "--spine-values", dag, source), relative=True, expected_graph=graph)
+    plan_for(index + "mixed : p (join x y)\n" + ask)
+    run(lean, "--spine-values", source, reject=True)
+    source.write_text(index + "other : p (alt x x)\n" + ask)
+    run(lean, "--spine-plan", source, reject=True)
+
     # A comma inside braces preserves implicit visibility. Reusing the
     # graph should not let a plan cross a change of source bytes.
     push = ("vec : nat -> type -> type\n"

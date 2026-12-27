@@ -2,7 +2,7 @@
 //! natural indices and erased motives.
 //! The checked source supplies the goal and the types of constants. The DAG
 //! supplies syntax only. No LF proof-term checker runs to justify a v2 event.
-//! The separate v3 route projects kernel-checked bindings and ground queries.
+//! The separate v3 route projects kernel-checked bindings and query patterns.
 //!
 //! A row is (rule, code, environment, type, left, right, footprint).
 //! Addresses start at one, with zero denoting absence. Code points into the

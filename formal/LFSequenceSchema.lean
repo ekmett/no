@@ -35,48 +35,76 @@ def formed (rows : Array Entry) (stop : Nat) (ty : Raw) : Bool :=
 open Eliminators (Spine Telescope)
 open LFRelative.Meter (reserve subst)
 
+-- Query formation can require an immediate definition, even when
+-- the eventual proof uses a longer conversion. One cell per earlier
+-- synthesis slot records the required opaque name, when there is one.
+abbrev Pins := Array (Option Nat)
+
+def pin (start i j : Nat) (p : Pins) : Option Pins := do
+  guard (start+3 ≤ i ∧ 3 ≤ j ∧ j < start+3)
+  let k := i-(start+3)
+  if h : k < p.size then
+    guard (p[k] = none ∨ p[k] = some j)
+    return p.set k (some j)
+  failure
+
+-- The two types have already passed the substitution size checks.
+-- Keep exact heads. Only differing global arguments create obligations.
+def compareArgs (start : Nat) : Raw → Raw → Pins → Option Pins
+  | .app f (.atom i),.app g (.atom j),p => do
+    let s ← compareArgs start f g p
+    if i = j then pure s
+    else if i < j then pin start j i s else pin start i j s
+  | a,b,p => if a = b then some p else none
+
 -- Keep the original pending arguments of each product. Measure both
 -- substitutions before comparing an operand's type with its domain.
--- Literal agreement does not rely on any future choice of bodies.
-def strict (rows : Array Entry) (stop : Nat) (ls : Telescope) :
-    Raw → Nat → Option (Spine × Nat)
-  | .atom i,fuel => do return (⟨← prior rows stop i,[],.skip⟩,fuel)
-  | .var i,fuel => do
+def strict (rows : Array Entry) (start stop : Nat) (ls : Telescope) :
+    Raw → Nat → Pins → Option (Spine × Nat × Pins)
+  | .atom i,fuel,p => do return (⟨← prior rows stop i,[],.skip⟩,fuel,p)
+  | .var i,fuel,p => do
     let work := 6 * ls.length
     guard (work ≤ fuel)
     let (_,a) ← ls[i]?
     let n ← reserve a (fuel-work)
-    return (⟨Eliminators.lift (i+1) 0 a,[],Quantitative.lookup (ls.map Prod.fst) i⟩,n.val)
-  | .app f x,fuel => do
-    let (h,n) ← strict rows stop ls f fuel
+    return (⟨Eliminators.lift (i+1) 0 a,[],Quantitative.lookup (ls.map Prod.fst) i⟩,n.val,p)
+  | .app f x,fuel,p => do
+    let (h,n,p) ← strict rows start stop ls f fuel p
     let .pi q a b := h.rest | failure
-    let (arg,m) ← strict rows stop ls x n
+    let (arg,m,p) ← strict rows start stop ls x n p
     let (dom,l) ← (subst h.args a m).map Subtype.val
     let (ty,r) ← (subst arg.args arg.rest l).map Subtype.val
-    guard (ty = dom)
-    return (⟨b,x::h.args,.seq h.flow (Quantitative.arg q arg.flow)⟩,r)
-  | _,_ => none
+    let p ← compareArgs start ty dom p
+    return (⟨b,x::h.args,.seq h.flow (Quantitative.arg q arg.flow)⟩,r,p)
+  | _,_,_ => none
 
 -- A binder's domain is relative to the preceding telescope. Formation
 -- does not consume a resource, but a large domain still needs grade zero.
-def sortOf (rows : Array Entry) (stop : Nat) (ls : Telescope) :
-    Raw → Nat → Option (Kernel.Class × Nat)
-  | .universe,fuel => some (.kind,fuel)
-  | .pi q a b,fuel => do
-    let (c,n) ← sortOf rows stop ls a fuel
+def sortOf (rows : Array Entry) (start stop : Nat) (ls : Telescope) :
+    Raw → Nat → Pins → Option (Kernel.Class × Nat × Pins)
+  | .universe,fuel,p => some (.kind,fuel,p)
+  | .pi q a b,fuel,p => do
+    let (c,n,p) ← sortOf rows start stop ls a fuel p
     guard (c = .object ∨ q = .zero)
-    sortOf rows stop ((q,a)::ls) b n
-  | t,fuel => do
-    let (h,n) ← strict rows stop ls t fuel
+    sortOf rows start stop ((q,a)::ls) b n p
+  | t,fuel,p => do
+    let (h,n,p) ← strict rows start stop ls t fuel p
     let (ty,m) ← (subst h.args h.rest n).map Subtype.val
     guard (ty = .universe)
-    return (.object,m)
+    return (.object,m,p)
 
-def classify (rows : Array Entry) (stop : Nat) (ty : Raw) (fuel : Nat) :
-    Option (Kernel.Class × Nat) := do
+def classifyWith (rows : Array Entry) (start stop : Nat) (ty : Raw) (fuel : Nat)
+    (p : Pins) : Option (Kernel.Class × Nat × Pins) := do
   let left ← reserve ty fuel
   guard (inScope stop ty)
-  sortOf rows stop [] ty left.val
+  sortOf rows start stop [] ty left.val p
 
+-- With no binding window, formation must hold for every history.
+def classify (rows : Array Entry) (stop : Nat) (ty : Raw) (fuel : Nat) :
+    Option (Kernel.Class × Nat) := do
+  let (c,left,_) ← classifyWith rows 0 stop ty fuel #[]
+  return (c,left)
+
+#print axioms classifyWith
 #print axioms classify
 end No.LFSequencePlan.Schema

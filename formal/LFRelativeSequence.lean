@@ -9,6 +9,7 @@ open Explicit (Raw)
 structure Query where
   goal : Raw
   pattern : String
+  arity : Nat
 
 structure Schedule where
   decls : List Entry
@@ -20,7 +21,40 @@ def Schedule.slots (s : Schedule) :=
 
 #print axioms Schedule.slots
 
--- The ground ANF pattern has a pair of parentheses at every
+-- Logical variables can occupy argument positions but never head
+-- an application. The lexical table is local to this one query.
+def variables (fields : List String) : Option (List String) := do
+  let mut names := []
+  for token in fields do
+    if LFSyntax.variableName token && !names.contains token then
+      guard (names.length < 256)
+      names := token::names
+  return names
+
+structure Numbering where
+  next : Nat := 0
+  assigned : List (String × Nat) := []
+
+def Numbering.use (state : Numbering) (name : String) : Nat × Numbering :=
+  if name = "_" then (state.next,{state with next := state.next+1})
+  else match state.assigned.lookup name with
+    | some i => (i,state)
+    | none => (state.next,⟨state.next+1,(name,state.next)::state.assigned⟩)
+
+-- ANF assigns the source's free positions first. Visit the head
+-- before the operand so that a curried spine runs left to right.
+def allocate (names : List String) : Raw → Numbering → Option (Raw × Numbering)
+  | .var i,st => do
+    let (j,next) := st.use (← names[i]?)
+    return (.var j,next)
+  | .atom i,st => some (.atom i,st)
+  | .app f x,st => do
+    let (g,st) ← allocate names f st
+    let (y,st) ← allocate names x st
+    return (.app g y,st)
+  | _,_ => none
+
+-- The ANF pattern has a pair of parentheses at every
 -- global call, including nullary names. Resolve all spellings in
 -- the same checked source table as the explicit application.
 def pattern (c : Context) : Raw → List String → Option String
@@ -29,17 +63,26 @@ def pattern (c : Context) : Raw → List String → Option String
     let (j,params) ← c.names[name]?
     guard (j = i ∧ args.length = params.length)
     return "(" ++ String.intercalate " " (name :: args) ++ ")"
+  | .var i,[] => some s!"%{i}"
   | .app f x,args => do pattern c f ((← pattern c x [])::args)
   | _,_ => none
+
+def rigidHead (t : Raw) : Bool := !(t matches .var _)
+
+def instantiateSlots (names : List String) (t : Raw) : Option (Raw × Numbering) :=
+  if names.isEmpty then some (t,{}) else allocate names t {}
 
 def requests (c : Context) : List (List String) → Nat → Option (List Query)
   | [],_ => some []
   | fields::more,left => do
     guard (fields.head? ≠ some "all" ∧ "public" ∉ fields)
-    let (t,[";"]) ← Syntax.expression c.names [] 257 (fields ++ [";"]) | failure
+    let names ← variables fields
+    let (t,[";"]) ← Syntax.expression c.names (names.map (·,[])) 257 (fields ++ [";"]) | failure
     guard (t.nodes ≤ left)
-    let row ← pattern c t.raw []
-    return ⟨t.raw,"query " ++ row⟩ :: (← requests c more (left-t.nodes))
+    let (goal,slots) ← instantiateSlots names t.raw
+    guard (rigidHead goal && decide (slots.next ≤ t.nodes))
+    let row ← pattern c goal []
+    return ⟨goal,"query " ++ row,slots.next⟩ :: (← requests c more (left-t.nodes))
 
 def splitQuery (fields : List String) : Option (List String × List String) := do
   let (body,";"::tail) := fields.span (· != ";") | failure
@@ -81,12 +124,17 @@ theorem bindings_iff {src s} : bindings src = some s ↔ parse src = some s ∧ 
 
 inductive Requested (c : Context) : List (List String) → Nat → List Query → Prop where
   | done {left} : Requested c [] left []
-  | ask {fields : List String} {more left} {t : Syntax.Term} {row qs}
+  | ask {fields : List String} {more left names} {t : Syntax.Term}
+      {goal : Raw} {slots : Numbering} {row qs}
       (single : fields.head? ≠ some "all" ∧ "public" ∉ fields)
-      (written : Syntax.expression c.names [] 257 (fields ++ [";"]) = some (t,[";"]))
-      (small : t.nodes ≤ left) (raw : pattern c t.raw [] = some row)
+      (localNames : variables fields = some names)
+      (written : Syntax.expression c.names (names.map (·,[])) 257 (fields ++ [";"]) = some (t,[";"]))
+      (small : t.nodes ≤ left)
+      (positions : instantiateSlots names t.raw = some (goal,slots))
+      (rigid : (rigidHead goal && decide (slots.next ≤ t.nodes)) = true)
+      (raw : pattern c goal [] = some row)
       (tail : Requested c more (left-t.nodes) qs) :
-      Requested c (fields::more) left (⟨t.raw,"query " ++ row⟩::qs)
+      Requested c (fields::more) left (⟨goal,"query " ++ row,slots.next⟩::qs)
 
 theorem requested_iff {c : Context} {xs : List (List String)} {left : Nat} {qs : List Query} :
     requests c xs left = some qs ↔ Requested c xs left qs := by
@@ -97,16 +145,18 @@ theorem requested_iff {c : Context} {xs : List (List String)} {left : Nat} {qs :
     | cons fields rest ih =>
       rw [requests] at h
       obtain ⟨_,single,h⟩ := Option.bind_eq_some_iff.mp h
+      obtain ⟨names,loc,h⟩ := Option.bind_eq_some_iff.mp h
       obtain ⟨_,term,more⟩ := Option.bind_eq_some_iff.mp h
       split at more <;> try contradiction
       simp [guard,Option.bind_eq_some_iff] at more
-      obtain ⟨small,row,hit,tail,suffix,rfl⟩ := more
-      exact .ask (by simpa [guard] using single) term small hit (ih suffix)
+      obtain ⟨small,g,n,positions,rigid,row,hit,tail,suffix,rfl⟩ := more
+      exact .ask (by simpa [guard] using single) loc term small positions (by simpa using rigid) hit (ih suffix)
   · intro h
     induction h with
     | done => rfl
-    | ask legal written small raw _ ih =>
-      simp [requests,guard,legal,written,small,raw,ih]
+    | ask legal names written small positions rigid raw _ ih =>
+      simp at rigid
+      simp [requests,guard,legal,names,written,small,positions,rigid,raw,ih]
 
 inductive Ordered : Nat → Context → List Nat → List (List String) → List String → Schedule → Prop where
   | done {n} {c : Context} {ids : List Nat} {pending : List (List String)} {qs}

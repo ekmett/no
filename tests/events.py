@@ -419,9 +419,48 @@ def terminal_queries():
     replay("%check px : p {x}")
     source.write_text(source.read_text().replace("%query p {x}", "%query p"))
     outside_fragment("%check px : p {x}")
-    for arg in ("_", "public x"):
-        source.write_text("a : type\nx : a\np : a -> type\npx : p x\n%query p " + arg)
-        outside_fragment("%check px : p x")
+
+    # One variable table per query, in first-occurrence order even under
+    # a nested head. Anonymous slots are always fresh.
+    atoms = "a : type\nx : a\ny : a\n"
+    source.write_text(atoms + "f : a -> a\np : a -> a -> a -> a -> a -> type\n"
+                      "ok : p x (f y) y x x\n%query p _ (f A) _ B B\n%query p A _ _ _ _")
+    graph, rows = replay("%check ok : p x (f y) y x x\n" * 2)
+    assert "query (p %0 (f %1) %2 %3 %3)" in graph
+    assert "query (p %0 %1 %2 %3 %4)" in graph
+    reject_graph(rows, graph.replace("(f %1)", "(f %0)", 1))
+    run(checker, "--verify-events", table, dag, "--steps", "1", source, reject=True)
+
+    # Both repeated values and their dependent domains convert through
+    # the earlier checked definition, despite different graph addresses.
+    source.write_text(atoms + "w : a -> type\nwx : w x\nr : (0 i j : a) -> w i -> w j -> type\n"
+                      "ok : r x x wx wx\n%synth pick : a\n%query r I I X X")
+    replay("pick = x\n%check ok : r pick x wx wx")
+    relation = atoms + "p : a -> a -> type\npx : p x y\n"
+    source.write_text(relation + "%query p _ _")
+    graph, rows = replay("%check px : p x y")
+    source.write_text(relation + "%query p X X")
+    reject_graph(rows, graph.replace("query (p %0 %1)", "query (p %0 %0)"))
+
+    # Explicit hidden positions participate in sharing. Omitting one
+    # would insert a parameter that the source never named.
+    hidden = atoms + "p : {0 i : a}. a -> type\npx : p {x} x\n"
+    source.write_text(hidden + "%query p {I} I")
+    replay("%check px : p {x} x")
+    source.write_text(hidden + "%query p I")
+    outside_fragment("%check px : p {x} x")
+    source.write_text(atoms + "p : a -> type\npx : p x\n%query p public x")
+    outside_fragment("%check px : p x")
+
+    # LF replay can check anonymous lambda captures, but the event
+    # fragment only admits names and applications. Repeating a variable
+    # at different domains fails replay even with identical lambda syntax.
+    domains = atoms + "p : (a -o a) -> (a -> a) -> type\npf : p (u => u) (u => u)\n"
+    source.write_text(domains + "%query p _ _")
+    outside_fragment("%check pf : p (u => u) (u => u)")
+    source.write_text(domains + "%query p X X")
+    dag.write_text(dag.read_text().replace("query (p %0 %1)", "query (p %0 %0)"))
+    run(checker, "--verify-proof", dag, source, reject=True)
     source.write_text("a : type\nf : a -> a\np : (a -> a) -> type\npf : p f\n%query p f")
     outside_fragment("%check pf : p f")
 

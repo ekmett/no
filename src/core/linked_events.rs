@@ -1,9 +1,9 @@
 //! Chronological usage occurrences for a self-contained sequence of
-//! explicit bindings and ground queries. Bindings enter the signature
+//! explicit bindings and query patterns. Bindings enter the signature
 //! only after checking. Queries use the completed signature.
 use super::{evidence, grade, lookup, Id, Kernel, Modules, Node, Parser, Qty, Stream, TYPE};
 use crate::lf::{Binder, MAX_CHECK_DEPTH, NAT};
-use crate::lf_parse::{Binding, Certificate, Input, Request};
+use crate::lf_parse::{variable, Binding, Certificate, Input, Request};
 use std::collections::HashSet;
 use std::fmt::{self, Write};
 
@@ -11,6 +11,7 @@ const HEADER: &str = "NO-EVENTS-3\n";
 const LIMIT: usize = 262144;
 const NODES: usize = 32768;
 const ROWS: usize = 65536;
+const QUERY_NAMES: usize = 256;
 
 struct Tape<'a> {
     stream: Stream<'a>,
@@ -139,46 +140,72 @@ struct Surface<'a> {
 }
 
 impl Surface<'_> {
-    // Search mode stores names as symbols. Resolve the written ground
-    // query against the final signature, without inference or reduction.
-    // Its canonical root must agree with the checked answer below.
-    fn ground(&mut self, k: &mut Kernel, t: Id, depth: usize) -> Result<Id, String> {
-        let (goal, ty) = self.spine(k, t, depth)?;
+    fn query_node(&mut self, k: &mut Kernel, depth: usize) -> Result<(), String> {
+        if depth > MAX_CHECK_DEPTH || *self.left == 0 {
+            return Err("linked query too large".into());
+        }
+        *self.left -= 1;
+        k.tick()
+    }
+
+    // Preserve the canonical syntax comparison for ground queries.
+    // A variable is allowed only in a whole argument position. Its value
+    // will be supplied by the checked claim, never by surface inference.
+    fn pattern(
+        &mut self,
+        k: &mut Kernel,
+        t: Id,
+        depth: usize,
+        names: &mut HashSet<String>,
+    ) -> Result<Option<Id>, String> {
+        if depth > 1 {
+            if let Some(name) = hole(k, t) {
+                names.insert(name.to_owned());
+                // Bound the source vocabulary shared with the LF reader.
+                // This counts "_" once. Each occurrence still binds afresh.
+                if names.len() > QUERY_NAMES {
+                    return Err("too many linked query variable names".into());
+                }
+                self.query_node(k, depth)?;
+                return Ok(None);
+            }
+        }
+        let (goal, ty) = self.spine(k, t, depth, names)?;
         if matches!(k.node(ty), Node::Pi(..)) {
             return Err("expected a saturated linked query head".into());
         }
         Ok(goal)
     }
 
-    fn spine(&mut self, k: &mut Kernel, t: Id, depth: usize) -> Result<(Id, Id), String> {
-        if depth > MAX_CHECK_DEPTH || *self.left == 0 {
-            return Err("linked query too large".into());
-        }
-        *self.left -= 1;
-        k.tick()?;
+    fn spine(
+        &mut self,
+        k: &mut Kernel,
+        t: Id,
+        depth: usize,
+        names: &mut HashSet<String>,
+    ) -> Result<(Option<Id>, Id), String> {
+        self.query_node(k, depth)?;
         match k.node(t) {
             Node::Symbol(_) => {
                 let name = k.spelling(t).ok_or("expected linked query name")?;
                 let id = k.lookup(name)?;
-                if !self.globals.contains(&id)
-                    || matches!(name, "nat" | "int" | "void" | "of_nat" | "public")
-                {
+                if !query_name(k, self.globals, id) {
                     return Err("expected a declared linked query name".into());
                 }
-                Ok((id, k.constant_type(id)))
+                Ok((Some(id), k.constant_type(id)))
             }
             Node::App(f, x) => {
-                let (f, ty) = self.spine(k, f, depth + 1)?;
+                let (f, ty) = self.spine(k, f, depth + 1, names)?;
                 let Node::Pi(_, _, rest, binder) = k.node(ty) else {
                     return Err("linked query exceeds written parameters".into());
                 };
                 if self.written.contains(&t) != (binder == Binder::Implicit) {
                     return Err("linked query argument visibility mismatch".into());
                 }
-                let x = self.ground(k, x, depth + 1)?;
-                Ok((k.push(Node::App(f, x)), rest))
+                let x = self.pattern(k, x, depth + 1, names)?;
+                Ok((f.zip(x).map(|(f, x)| k.push(Node::App(f, x))), rest))
             }
-            _ => Err("expected a ground named query".into()),
+            _ => Err("expected an explicit linked query".into()),
         }
     }
 
@@ -232,6 +259,55 @@ impl Surface<'_> {
     }
 }
 
+fn hole(k: &Kernel, t: Id) -> Option<&str> {
+    if !matches!(k.node(t), Node::Symbol(_)) {
+        return None;
+    }
+    k.spelling(t).filter(|s| *s == "_" || variable(s))
+}
+
+fn query_name(k: &Kernel, globals: &HashSet<Id>, id: Id) -> bool {
+    globals.contains(&id)
+        && !matches!(
+            k.spelling(id),
+            Some("nat" | "int" | "void" | "of_nat" | "public")
+        )
+}
+
+// Certificate::query already checks each repeated variable's instantiated
+// domain and value by conversion. Here compare the rigid syntax literally
+// and restrict each captured term to closed user names and applications.
+fn answer(k: &mut Kernel, raw: Id, goal: Id, globals: &HashSet<Id>) -> Result<(), String> {
+    let mut stack = vec![(Some(raw), goal)];
+    let mut remaining = NODES;
+    while let Some((expected, t)) = stack.pop() {
+        k.tick()?;
+        remaining = remaining
+            .checked_sub(1)
+            .ok_or("linked query answer too large")?;
+        let fixed = expected.filter(|&i| hole(k, i).is_none());
+        match k.node(t) {
+            Node::Const if query_name(k, globals, t) => {
+                if let Some(i) = fixed {
+                    if !matches!(k.node(i), Node::Symbol(_)) || k.spelling(i) != k.spelling(t) {
+                        return Err("linked query changed its written name".into());
+                    }
+                }
+            }
+            Node::App(f, x) => {
+                let parts = match fixed.map(|i| k.node(i)) {
+                    Some(Node::App(g, y)) => (Some(g), Some(y)),
+                    None => (None, None),
+                    _ => return Err("linked query changed its written head".into()),
+                };
+                stack.extend([(parts.0, f), (parts.1, x)]);
+            }
+            _ => return Err("answer outside linked LF query fragment".into()),
+        }
+    }
+    Ok(())
+}
+
 // A shared subexpression contributes at every use, including syntax
 // under an erased product which will yield just a single skip row.
 fn bounded(k: &mut Kernel, term: Id, globals: &HashSet<Id>) -> Result<(), String> {
@@ -270,7 +346,7 @@ pub(super) fn run(
                 || (t.text.starts_with('%') && !matches!(t.text.as_str(), "%synth" | "%query"))
         })
     {
-        return Err("expected bounded explicit LF bindings or ground queries".into());
+        return Err("expected bounded explicit LF bindings or queries".into());
     }
     let body = dag
         .strip_prefix(evidence::HEADER)
@@ -359,14 +435,14 @@ pub(super) fn run(
             locals: Vec::new(),
             left: &mut left,
         }
-        .ground(&mut k, raw, 1)?;
-        goals.push(goal);
+        .pattern(&mut k, raw, 1, &mut HashSet::new())?;
+        goals.push((raw, goal));
     }
     parser.lower_search(&mut k)?;
     if goals.len() != parser.program.queries.len() {
         return Err("wrong linked query count".into());
     }
-    for (expected, q) in goals.into_iter().zip(&parser.program.queries) {
+    for ((raw, expected), q) in goals.into_iter().zip(&parser.program.queries) {
         if !q.typed(&k)
             || q.all
             || !q.public_positions().is_empty()
@@ -374,12 +450,16 @@ pub(super) fn run(
             || !q.setup.is_empty()
             || q.constants().next().is_some()
         {
-            return Err("expected a ground typed linked query".into());
+            return Err("expected an explicit typed linked query".into());
         }
         let (goal, term) = proof.query(&mut k, q)?;
         let graph = proof.graph.as_mut().unwrap();
-        if graph.index(goal) != Some(graph.root(&mut k, expected)?) {
-            return Err("linked query changed its written goal".into());
+        if let Some(expected) = expected {
+            if graph.index(goal) != Some(graph.root(&mut k, expected)?) {
+                return Err("linked query changed its written goal".into());
+            }
+        } else {
+            answer(&mut k, raw, goal, &globals)?;
         }
         // A terminal proof can pass ordinary replay at greater depth
         // than a binding. Require the binding limit before recursion.

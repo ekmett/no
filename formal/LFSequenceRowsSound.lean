@@ -55,15 +55,64 @@ abbrev Satisfied (ds : Array Entry) (past : History) (start stop : Nat) (xs : Re
   ∀ p ∈ xs, start+p.1 < stop → p.2 < stop+3 →
     EventText.Join (scope ds past).env (.atom (start+3+p.1)) (.atom p.2)
 
-theorem matches_goal (past : History)
-    (ok : matchType start stop goal ty = some xs)
+-- The extended comparison preserves each earlier request in order.
+theorem flat_preserved (hit : matchType start stop goal ty = some xs) :
+    matchSpines start stop true goal ty = some xs := by
+  unfold matchType at hit
+  induction goal,ty using matchSpines.induct generalizing xs with
+  | case1 | case2 => simpa [matchSpines] using hit
+  | case3 f i g j ih =>
+    rw [matchSpines] at hit ⊢
+    obtain ⟨ys,earlier,rest⟩ := Option.bind_eq_some_iff.mp hit
+    exact Option.bind_eq_some_iff.mpr ⟨ys,ih earlier,rest⟩
+  | case4 => rw [matchSpines] at hit; contradiction
+  | case5 q a b r x y l k =>
+    simp [matchSpines,guard,Option.bind_eq_some_iff] at hit
+    obtain ⟨rfl,as,first,bs,second,rfl⟩ := hit
+    simp [matchSpines,guard,l first,k second]
+  | case6 t x n m a p => rw [matchSpines.eq_5 _ _ _ _ _ n m a p] at hit; contradiction
+
+theorem requests_le {nested : Bool} (hit : matchSpines start stop nested goal ty = some xs) :
+    xs.length ≤ weight goal := by
+  induction goal,ty using matchSpines.induct generalizing xs with
+  | case1 => simp [matchSpines] at hit; simp [hit]
+  | case2 _ _ ne => simp [matchSpines,ne] at hit
+  | case3 f i g j ih =>
+    rw [matchSpines] at hit
+    obtain ⟨ys,earlier,rest⟩ := Option.bind_eq_some_iff.mp hit
+    have := ih earlier
+    split at rest
+    · cases rest; simp [weight]; omega
+    obtain ⟨_,_,rest⟩ := Option.bind_eq_some_iff.mp rest
+    split at rest
+    · cases rest; simp [weight]; omega
+    obtain ⟨_,_,rest⟩ := Option.bind_eq_some_iff.mp rest
+    cases rest; simp [weight]; omega
+  | case4 f h x g k y l r =>
+    simp [matchSpines,guard,Option.bind_eq_some_iff] at hit
+    obtain ⟨_,fs,hf,as,ha,rfl⟩ := hit
+    have := l hf
+    have := r ha
+    rw [List.length_append,weight]
+    omega
+  | case5 q a b r x y l k =>
+    simp [matchSpines,guard,Option.bind_eq_some_iff] at hit
+    obtain ⟨rfl,as,first,bs,second,rfl⟩ := hit
+    have := l first
+    have := k second
+    rw [List.length_append,weight]
+    omega
+  | case6 t x n m a p => rw [matchSpines.eq_5 _ _ _ _ _ n m a p] at hit; contradiction
+
+theorem matches_goal (past : History) {nested : Bool}
+    (ok : matchSpines start stop nested goal ty = some xs)
     (satisfied : Satisfied ds past start stop xs) :
     EventText.Join (scope ds past).env goal ty := by
-  induction goal,ty using matchType.induct generalizing xs with
+  induction goal,ty using matchSpines.induct generalizing xs with
   | case1 => exact ⟨_,.refl,.refl⟩
-  | case2 i j ne => simp [matchType,ne] at ok
+  | case2 i j ne => simp [matchSpines,ne] at ok
   | case3 f i g j ih =>
-    rw [matchType] at ok
+    rw [matchSpines] at ok
     obtain ⟨ys,hit,r⟩ := Option.bind_eq_some_iff.mp ok
     split at r
     · subst j; cases r
@@ -89,14 +138,21 @@ theorem matches_goal (past : History)
     rw [show start+3+(j-(start+3))=j by omega] at ends
     obtain ⟨_,b,a⟩ := ends
     exact ⟨_,.app x a,.app y b⟩
-  | case4 q a b r x y l k =>
-    simp [matchType,guard,Option.bind_eq_some_iff] at ok
+  | case4 f h x g k y head arg =>
+    simp [matchSpines,guard,Option.bind_eq_some_iff] at ok
+    obtain ⟨_,fs,hf,as,ha,rfl⟩ := ok
+    rw [Satisfied,List.forall_mem_append] at satisfied
+    obtain ⟨_,l,r⟩ := head hf satisfied.2
+    obtain ⟨_,a,b⟩ := arg ha satisfied.1
+    exact ⟨_,.app l a,.app r b⟩
+  | case5 q a b r x y l k =>
+    simp [matchSpines,guard,Option.bind_eq_some_iff] at ok
     obtain ⟨rfl,as,first,bs,second,rfl⟩ := ok
     rw [Satisfied,List.forall_mem_append] at satisfied
     obtain ⟨_,l₁,l₂⟩ := l first satisfied.1
     obtain ⟨_,r₁,r₂⟩ := k second satisfied.2
     exact ⟨_,.pi l₁ r₁,.pi l₂ r₂⟩
-  | case5 t x n m p => rw [matchType.eq_4 _ _ _ _ n m p] at ok; contradiction
+  | case6 t x n m a p => rw [matchSpines.eq_5 _ _ _ _ _ n m a p] at ok; contradiction
 
 theorem result_typed (past : History) (sz : past.size = stop)
     (hit : result ds start stop t = some (ty,xs))
@@ -337,20 +393,58 @@ theorem can_open (ok : ChoiceTape.Within (rows.map List.length) js) :
       obtain ⟨_,rest⟩ := ih more
       simp [choose,List.getElem?_eq_getElem lt,rest]
 
-private theorem validate_ok {gs : List Site} {fuel : Nat} {g : Site}
-    (hit : (validate ds gs fuel).isSome) (mem : g ∈ gs)
-    (past : History) (size : past.size = g.stop) :
-    InScope g.stop g.ty ∧ ∃ k, (scope ds past).formed g.ty = some k ∧ (g.binding = false → k = .object) := by
-  induction gs generalizing fuel with
-  | nil => contradiction
+-- Formation uses a single alias step. A resolved equality can pass
+-- through several definitions, so it cannot supply this premise.
+private theorem pinned_ok {pins : Schema.Pins} (p : Problem s)
+    (opened : choose p.rows js = some ts) (live : s.targets.length ≤ ts.length)
+    (cells : pins.size ≤ s.targets.length) (matching : pinned pins p.rows)
+    (endPos : Nat) :
+    Schema.Holds (scope s.decls.toArray (history p.start ts s.targets.length endPos))
+      p.start pins := by
+  intro i j request lo hi
+  have inside := (Array.getElem?_eq_some_iff.mp request).choose
+  have before : i < s.targets.length := by omega
+  have row := List.getElem?_eq_getElem (l:=p.rows) (i:=i) (by rw [p.size]; omega)
+  obtain ⟨k,c,_,found,term⟩ := pick opened row
+  have all := List.all_eq_true.mp matching (_,i) (List.mem_zipIdx_iff_getElem?.mpr row)
+  simp [request,List.all_eq_true] at all
+  rw [all c (List.mem_of_getElem? found)] at term
+  let past := history p.start ts s.targets.length endPos
+  let σ := scope s.decls.toArray past
+  have body : σ.env.body (p.start+3+i) = some (.atom j) := by
+    rw [show p.start+3+i=p.start+i+3 by omega]
+    rw [(LFRelative.Sequence.scope_at ..).2,history_body live]
+    simp [before,term]
+  have fixed : σ.env.body j = none := by
+    have atJ := (LFRelative.Sequence.scope_at s.decls.toArray past (j-3)).2
+    rw [Nat.sub_add_cancel lo] at atJ
+    rw [atJ,history_body live,if_neg (by omega)]
+  change Eliminators.aliases σ.env 1 (.atom (p.start+3+i)) = Eliminators.aliases σ.env 1 (.atom j)
+  simp [Eliminators.aliases,Eliminators.expose,Eliminators.spine,Eliminators.apps,body,fixed]
+
+private theorem validate_ok {gs : List Site} {fuel rem : Nat} {init out : Schema.Pins}
+    (hit : validate ds start gs fuel init = some (rem,out)) (past : History)
+    (ok : Schema.Holds (scope ds past) start out) :
+    Schema.Holds (scope ds past) start init ∧ ∀ g ∈ gs, past.size = g.stop →
+      InScope g.stop g.ty ∧ ∃ k, (scope ds past).formed g.ty = some k ∧
+        (g.binding = false → k = .object) := by
+  induction gs generalizing fuel init with
+  | nil => cases hit; exact ⟨ok,by simp⟩
   | cons site gs ih =>
-    obtain ⟨out,ok⟩ := Option.isSome_iff_exists.mp hit
-    rw [validate] at ok
-    obtain ⟨⟨k,n⟩,checked,more⟩ := Option.bind_eq_some_iff.mp ok
+    rw [validate] at hit
+    obtain ⟨⟨k,n,next⟩,checked,more⟩ := Option.bind_eq_some_iff.mp hit
     simp [guard,Option.bind_eq_some_iff] at more
-    rcases List.mem_cons.mp mem with rfl|later
-    · exact ⟨Schema.classify_scope checked,k,Schema.classify_ok checked past size,more.1⟩
-    · exact ih (Option.isSome_iff_exists.mpr ⟨_,more.2⟩) later
+    obtain ⟨after,tail⟩ := ih more.2
+    rw [List.forall_mem_cons]
+    unfold inspectSite at checked
+    split at checked
+    · obtain ⟨⟨c,l⟩,done,same⟩ := Option.bind_eq_some_iff.mp checked
+      cases same
+      exact ⟨after,fun size => ⟨Schema.classify_scope done,k,Schema.classify_ok done past size,more.1⟩,tail⟩
+    · obtain ⟨inside,formed,_,before⟩ := Schema.classifyWith_ok checked after
+      refine ⟨before,fun size => ⟨inside,k,?_,more.1⟩,tail⟩
+      rw [← size] at formed
+      exact formed
 
 -- Only installed bindings enter the history. A query shares the
 -- completed signature with every other query.
@@ -382,7 +476,8 @@ theorem Problem.answers (p : Problem s)
   have len := (chosen_size opened).1
   have total := len.trans p.size
   have live : s.targets.length ≤ ts.length := by omega
-  obtain ⟨_,ready⟩ := p.ready
+  obtain ⟨_,_,_,_,ready,cells,matching⟩ := p.ready
+  have selected := pinned_ok p opened live cells matching
   refine ⟨p.order,p.bound,total,?_,?_,?_,?_⟩
   · intro j d _ hit
     obtain ⟨_,formation⟩ := Option.isSome_iff_exists.mp p.formed
@@ -403,7 +498,7 @@ theorem Problem.answers (p : Problem s)
       apply List.mem_map.mpr
       refine ⟨(d,j),List.mem_iff_getElem?.mpr ⟨j-finish,?_⟩,rfl⟩
       simp [List.getElem?_zipIdx,List.getElem?_drop,Nat.add_sub_of_le (show finish ≤ j from later),slot]
-    obtain ⟨inside,k,formed,_⟩ := validate_ok ready mem _ (history_size live later)
+    obtain ⟨inside,k,formed,_⟩ := (validate_ok ready _ (selected j)).2 _ mem (history_size live later)
     exact ⟨inside,k,formed⟩
   · intro j q slot
     have lt := (List.getElem?_eq_some_iff.mp slot).choose
@@ -415,7 +510,7 @@ theorem Problem.answers (p : Problem s)
     subst g
     have mem : Site.mk s.decls.length q.goal false ∈ remaining s (p.start+s.targets.length) :=
       List.mem_append_right _ (List.mem_map.mpr ⟨q,List.mem_of_getElem? slot,rfl⟩)
-    obtain ⟨inside,k,formed,sort⟩ := validate_ok ready mem _ (history_size live p.bound)
+    obtain ⟨inside,k,formed,sort⟩ := (validate_ok ready _ (selected s.decls.length)).2 _ mem (history_size live p.bound)
     have eq : k = .object := sort rfl
     subst k
     exact ⟨_,term,inside,formed,offered p opened slotRow digit read
@@ -477,6 +572,8 @@ theorem Answers.query (ok : Answers s start ts) {q : LFRelative.Sequence.Query}
     · next far => rw [List.getElem?_eq_none (Nat.le_of_not_gt far)]; rfl
 
 #print axioms resolves
+#print axioms flat_preserved
+#print axioms requests_le
 #print axioms matches_goal
 #print axioms result_typed
 #print axioms Problem.position

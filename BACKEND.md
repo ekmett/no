@@ -66,7 +66,7 @@ nondependent linear or unrestricted arrows, products `A & B`, sums
 function can take a quantified type or an [indexed type](#natural-indices)
 such as `vec n a` as its argument.
 
-For [several bindings or ground queries](#event-rows-for-several-bindings), the same commands use `NO-EVENTS-3`.
+For [several bindings or typed queries](#event-rows-for-several-bindings), the same commands use `NO-EVENTS-3`.
 Regenerate older tables with `--events`. Each line after
 `NO-EVENTS-2` has seven fields.
 
@@ -174,7 +174,7 @@ For a [sequence of relative LF goals](LF.md#checking-a-proof-relative-to-declara
 use the same commands on the whole graph. The [Rust LF kernel](src/core/linked_events.rs)
 checks each supplied body before later declarations can use it.
 `NO-EVENTS-3` records one usage flow per binding, followed by one per
-ground query. Queries use the completed signature in encounter order,
+typed query. Queries use the completed signature in encounter order,
 regardless of where they were written. Each occurrence of shared
 syntax pays for its own use.
 
@@ -196,6 +196,14 @@ identify answers without adding globals. `goal` and `term` are the
 two graph offsets on the original `bind` or `check` line plus one. The table
 ends with a newline. `--verify-events` checks the exact rows against
 the source and graph.
+
+For an [open query](LF.md#checking-a-proof-relative-to-declarations),
+the graph names both the pattern and the actual goal. For instance,
+`%query edge X X` has the annotation `query (edge %0 %0)`, while
+`%query edge _ _` has `query (edge %0 %1)`. The reader checks the
+instantiation and its proof in the completed signature. Only the
+proof contributes usage rows. Logical slots never become assumptions
+or graph addresses.
 
 For example, given `a : type`, `x : a`, `%synth first : a` and
 `%synth second : a`, two uses of `x` can reference the same graph node.
@@ -528,7 +536,7 @@ takes the original rows directly. The commands also interoperate with
 plan from the graph and source and reports the graph-specific LF claim.
 Both modes retain the [sampling and binding assumptions](SOUNDNESS.md#lf-typing-for-a-public-graph).
 
-For [several bindings or ground queries](#event-rows-for-several-bindings), the host checks
+For [several bindings or typed queries](#event-rows-for-several-bindings), the host checks
 the declarations and supplied terms in order. The arithmetic plan
 combines the usage flows in a [balanced tree](formal/LFRelativeJointFlow.lean).
 Each binding and query must discharge its own linear obligations. The public frame

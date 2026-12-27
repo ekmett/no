@@ -27,7 +27,8 @@ inductive Replies (rows : Array Entry) (past : History) :
     Nat → List Query → List Root → List Flow → Prop where
   | done {i} : Replies rows past i [] [] []
   | check {i} {q : Query} {r : Root} {u qs rs us} :
-      r.ordinal = past.size+i → Checked rows past q.goal r u →
+      r.ordinal = past.size+i → Realizes (scope rows past) q (q.selected r.actual) →
+      Checked rows past (q.selected r.actual) r u →
       Replies rows past (i+1) qs rs us →
       Replies rows past i (q::qs) (r::rs) (u::us)
 
@@ -78,12 +79,15 @@ private theorem answered (hit : replies rows past i qs roots rev fuel = .ok (us,
       split at hit <;> try contradiction
       rename_i pos
       split at hit <;> try contradiction
+      rename_i cost valid _
+      obtain ⟨reserved,matched⟩ := valid
+      split at hit <;> try contradiction
       rename_i result step
       obtain ⟨u,n⟩ := result
       obtain ⟨le,bound⟩ := inspected step
       obtain ⟨after,rest,same,tail⟩ := ih hit
-      exact ⟨Nat.le_trans after (Nat.le_of_lt le),u::rest,
-        by simpa using same,.check pos bound tail⟩
+      exact ⟨Nat.le_trans after (Nat.le_trans (Nat.le_of_lt le) reserved),u::rest,
+        by simpa using same,.check pos matched bound tail⟩
 
 private theorem checked (hit : loop rows qs ds roots past rev fuel = .ok (us,left)) :
     left ≤ fuel ∧ ∃ rest, us = rev.reverse ++ rest ∧ Readings rows qs past ds roots rest := by
@@ -157,7 +161,7 @@ theorem Replies.after (h : Replies rows past i qs roots us) {r : Root} (mem : r 
     past.size ≤ r.ordinal := by
   induction h with
   | done => contradiction
-  | check position _ _ ih =>
+  | check position _ _ _ ih =>
     rcases List.mem_cons.mp mem with rfl|later
     · omega
     exact ih later
@@ -214,12 +218,13 @@ theorem Replies.length (h : Replies rows past i qs roots us) : roots.length = qs
 theorem Replies.entry (h : Replies rows past i qs roots us)
     {j : Nat} {q : Query} (pos : qs[j]? = some q) :
     ∃ r u, roots[j]? = some r ∧ us[j]? = some u ∧ r.ordinal = past.size+i+j ∧
-      Checked rows past q.goal r u := by
+      Realizes (scope rows past) q (q.selected r.actual) ∧
+      Checked rows past (q.selected r.actual) r u := by
   induction h generalizing j with
   | done => contradiction
-  | check slot verified _ ih =>
+  | check slot matched verified _ ih =>
     cases j with
-    | zero => cases pos; exact ⟨_,_,rfl,rfl,slot,verified⟩
+    | zero => cases pos; exact ⟨_,_,rfl,rfl,slot,matched,verified⟩
     | succ j =>
       obtain ⟨r,u,term,flow,indexed,ok⟩ := ih (j:=j) pos
       exact ⟨_,_,term,flow,by omega,ok⟩
@@ -262,18 +267,27 @@ theorem Certificate.query (cert : Certificate src dag s roots us)
       (∀ i, σ.globals (i+3) = s.decls[i]?.map Entry.ty) ∧
       (∀ i t, σ.env.body (i+3) = some t ↔
         ∃ x ∈ roots.take s.targets.length, x.ordinal = i ∧ x.term = t) ∧
-      σ.formed q.goal = some .object ∧ Has σ r.term q.goal u ∧ Usage.run u [] = some [] := by
+      Realizes σ q r.actual ∧ σ.formed r.actual = some .object ∧
+      Has σ r.term r.actual u ∧ Usage.run u [] = some [] := by
   obtain ⟨st,bs,rs,vs,ws,size,installed,terms,flows,width,tail⟩ :=
     cert.checked.complete (before:=[]) (by simp) (by simp [Installed])
   simp only [List.nil_append,List.length_nil,Nat.zero_add,List.size_toArray] at terms width size
   have count := congrArg List.length cert.origin.slots
   simp [terms,Schedule.slots,tail.length] at count
-  obtain ⟨r,u,term,flow,ord,ok⟩ := tail.entry pos
+  obtain ⟨r,u,term,flow,ord,matched,ok⟩ := tail.entry pos
   have atTerm : roots[s.targets.length+j]? = some r := by
     rw [terms,← count,List.getElem?_append_right (by omega),Nat.add_sub_cancel_left,term]
   have atFlow : us[s.targets.length+j]? = some u := by
     rw [flows,← count,← width,List.getElem?_append_right (by omega),Nat.add_sub_cancel_left,flow]
-  refine ⟨r,u,scope s.decls.toArray st,atTerm,atFlow,by simpa [size] using ord,?_,?_,
+  have selected : q.selected r.actual = r.actual := by
+    obtain ⟨r',pos',_,_,_,_,_,_,_,_,_,_,_,same,_⟩ := cert.origin.answer pos
+    cases Option.some.inj (atTerm.symm.trans pos')
+    unfold Query.selected
+    split
+    · exact (same (by assumption)).symm
+    · rfl
+  rw [selected] at matched ok
+  refine ⟨r,u,scope s.decls.toArray st,atTerm,atFlow,by simpa [size] using ord,?_,?_,matched,
     ok.formed,ok.derived.has,cert.uses _ (List.mem_of_getElem? atFlow)⟩
   · intro i
     rw [(scope_at ..).1,size,List.getElem?_toArray]

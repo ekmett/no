@@ -2723,17 +2723,23 @@ sed 's/^pass : ticket home$/pass : ticket station/' "$s" > "$bad"
 the original purchase example because `pay` and the values are opaque.
 The [relative checker](formal/README.md#lf-proofs-relative-to-declarations)
 accepts a single file of explicit declarations with `%synth` goals,
-ground typed `%query` requests or both. Imports, user definitions,
+typed `%query` requests or both. Imports, user definitions,
 data blocks and classes are outside this fragment.
 
 Bindings see only preceding declarations. Queries see the completed
 signature, even when they occur earlier in the file. The graph must
 answer every query in encounter order, including repetitions.
-Each query uses fully applied global names. Nested applications are
-allowed, and hidden arguments must be written in braces. Holes,
-query variables, literals, arithmetic, `public` and `%query all`
-are outside this query fragment. An unsupported query cannot be
-dropped to verify just the bindings. See
+Write each global application in full, including braces at hidden
+arguments. A query argument can be an uppercase variable or `_`.
+For instance, `%query edge X X` requires both arguments to agree in
+type and value up to conversion. In `%query edge _ _` the positions
+are independent. Names start fresh in the next query.
+
+The graph supplies the actual goal and its proof. A variable can
+match a declared name or an application of names. Variable heads,
+literals, arithmetic, `public` and `%query all` are outside this
+fragment. An unsupported query cannot be dropped to verify just
+the bindings. See
 [checking two claims together](#checking-two-claims-together).
 
 A file can also contain several `%synth` goals. Lean checks every

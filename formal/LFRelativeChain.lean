@@ -1,4 +1,4 @@
-import LFRelativeConversion
+import LFRelativePattern
 import LFRelativeRoots
 
 /- Earlier checked definitions and earlier opaque declarations are
@@ -39,7 +39,8 @@ def replies (rows : Array Entry) (past : History) :
   | _,[],[],rev,left => .ok (rev.reverse,left)
   | i,q::qs,r::rs,rev,fuel => do
     unless r.ordinal = past.size+i do throw .graph
-    let (u,left) ← inspect rows past q.goal r fuel
+    let some ⟨n,_⟩ := matchGoal (scope rows past) rfl q r.actual fuel | throw .graph
+    let (u,left) ← inspect rows past (q.selected r.actual) r n
     replies rows past (i+1) qs rs (u::rev) left
   | _,_,_,_,_ => .error .graph
 

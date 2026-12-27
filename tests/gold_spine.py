@@ -1385,22 +1385,34 @@ qy : q y
     run(projection, "--prove-gold-spine", "plain", source, proof, reject=True)
     assert not proof.exists()
 
-    # The graph can justify a conversion that depends on choosing item.
-    # The public plan has to classify the query before that choice.
+    # Forming r item py requires item to unfold directly to y. The LF
+    # query checker cannot use a chain through middle in this position.
     source.write_text("""a : type
+x : a
 y : a
 p : a -> type
 py : p y
+%synth middle : a
 %synth item : a
 r : (0 u : a) -> p u -> type
 fact : r y py
 %query r item py
 """)
-    dag.write_bytes(run(no, "--proof-graph", source))
-    run(lean, "--verify-relative", source, dag)
-    run(projection, "--prove-gold-spine", "plain", source, dag, proof, reject=True,
-        reason=b"unsupported or oversized LF binding sequence")
-    assert not proof.exists()
+    plan.write_bytes(run(lean, "--spine-plan", source))
+    for choice in ("middle", "y"):
+        term.write_text(f"middle = y\nitem = {choice}\n%check fact : (r item py)\n")
+        dag.write_bytes(run(check, "--compile-proof", term, source))
+        term.unlink()
+        indirect = choice == "middle"
+        run(lean, "--verify-relative", source, dag, reject=indirect)
+        run(lean, "--spine-values", dag, source, reject=indirect)
+        if indirect:
+            issue(source, "plain", reject=True)
+            assert not proof.exists()
+    dag.unlink()
+    run(projection, "--prove-gold-spine", "plain", source, proof)
+    verify(source, "plain", claim=claim)
+    proof.unlink()
 
 
 with tempfile.TemporaryDirectory() as public, tempfile.TemporaryDirectory() as tmp:
@@ -1544,6 +1556,53 @@ def linked_events():
         proof.unlink()
 
 
+def open_query_events():
+    source, rows = root / "repeat.no", root / "repeat.rows"
+    declarations = "a : type\nx : a\ny : a\np : a -> a -> type\n"
+    facts = "xx : p x x\nyy : p y y\n"
+    goals = "%synth pick : a\n%query p X X\n"
+    source.write_text(declarations + facts + goals)
+
+    def answer(value):
+        # The two captures agree by unfolding the earlier binding.
+        term.write_text(f"pick = {value}\n%check {value}{value} : p pick {value}\n")
+        dag.write_bytes(run(check, "--compile-proof", term, source))
+        run(lean, "--verify-relative", source, dag)
+        return dag.read_bytes(), run(check, "--events", dag, source)
+
+    other, uses = answer("y")
+    graph, trace = answer("x")
+    assert graph != other and trace == uses
+    rows.write_bytes(trace)
+    run(lean, "--verify-events", rows, dag, source)
+    run(projection, "--prove-gold-events", "plain", dag, source, rows, proof)
+    rows.unlink()
+    args = ("--verify-gold-events", "plain", dag, source, proof)
+    run(projection, *args)
+    dag.write_bytes(other)
+    run(projection, *args, reject=True)
+    # Renaming the variable preserves the query pattern and the graph,
+    # but the extracted source is part of the public statement.
+    dag.write_bytes(graph)
+    source.write_text(declarations + facts + goals.replace("X X", "Y Y"))
+    run(lean, "--verify-relative", source, dag)
+    run(projection, *args, reject=True)
+    proof.unlink()
+
+    # An unsupported open query cannot fall back to proving just pick.
+    # If the source planner supports it, test an inconsistent pair instead.
+    source.write_text(declarations + facts + goals)
+    result = subprocess.run([lean, "--spine-plan", source], cwd=root, env={"PATH": ""},
+                            capture_output=True, stdin=subprocess.DEVNULL, timeout=15)
+    if result.returncode:
+        assert result.returncode == 1 and not result.stdout and b"unsupported" in result.stderr
+    else:
+        assert result.stdout
+        source.write_text(declarations + "xy : p x y\n" + goals)
+    run(projection, "--prove-gold-spine", "plain", source, proof, reject=True)
+    assert not proof.exists()
+
+
 def certified_events():
     receiver, producer, rows = (root / name for name in ("receiver.no", "both.no", "rows"))
     base = ("a : type\nx : a\ny : a\np : a -> type\npx : p x\npy : p y\n"
@@ -1587,6 +1646,7 @@ with tempfile.TemporaryDirectory() as tmp:
     plan, term, dag, proof = (root / name for name in ("plan", "term", "graph", "proof"))
     event_proofs()
     linked_events()
+    open_query_events()
     certified_events()
 
 
