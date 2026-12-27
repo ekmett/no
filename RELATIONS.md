@@ -3356,10 +3356,20 @@ answer followed by `budget_exhausted` while the loop remains live.
 A completed enumeration keeps each successful derivation, including
 repeated answers, but the order can change when a path yields.
 
-Without synthesis, decoding requires exactly one query and uses its
-first-order projection. A query that requires
-[higher-order LF resolution](LF.md#shared-unknowns-in-higher-order-judgments)
-can be rejected or leave branches unresolved.
+One address can cover several queries, with or without preceding
+synthesis requests. Each query has its own variables. The next query
+continues with the remaining interval. A successful path prints the
+answers in source order. Proof export checks the whole sequence, and
+`--proof-graph` requires typed queries. The separate `--draw-answers`
+census still accepts only one typed scalar query.
+
+For typed calls the same address can select [LF proofs](LF.md#shared-unknowns-in-higher-order-judgments)
+or first-order computations, including a proof that combines a
+numeric comparison with a function premise. A missing projection
+can leave an interval `unresolved`. A compatible checked proof at
+another address remains available. Ordinary scalar calls keep their
+existing intervals and weights. A distinct-answer draw requires
+complete coverage and can refuse a query that has a checked answer.
 
 The [decoder](src/decoder.rs) assigns a half-open subinterval to each
 surviving choice. The root occupies `[0,1)`. A node with `n` equally
@@ -3398,6 +3408,10 @@ On success or failure the decoder deletes **the entire interval** of
 the completed path. Adjacent deletions have no intervening node. Two
 derivations returning the same value still have separate intervals.
 `--bit-depth K` bounds address precision for this sampling procedure.
+Without proof output it lists the successful paths it reaches, even
+for a single query. A path whose answer cannot be rendered within the
+output limits can report `unresolved`. Proof output stops at one complete
+derivation.
 If K bits straddle a boundary, the corresponding cell is set aside.
 The result reports `depth_exhausted` if any live space remains unreachable.
 All probes share the `--steps` execution limit. A relational probe pays

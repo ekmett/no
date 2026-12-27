@@ -303,6 +303,7 @@ mod tests {
         let mut k = Kernel::new(1_000_000);
         let mut parser = discovery::parser(src)?;
         parser.run(&mut k, false)?;
+        let objects = parser.objects().to_vec();
         let p = &mut parser.program;
         specialize(p, &mut k, false)?;
         for cold in [false, true] {
@@ -320,7 +321,7 @@ mod tests {
             for shift in 5..=17 {
                 let rows = decoder::walk(
                     &walk,
-                    p,
+                    (p, &objects),
                     &p.queries[0],
                     &mut k.pool().clone(),
                     1 << shift,

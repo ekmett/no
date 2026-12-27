@@ -305,6 +305,44 @@ with tempfile.TemporaryDirectory() as d:
         proof.write_text(evidence)
         assert run("--verify-proof", proof, routes) == "verified 2 LF obligations\n"
 
+    # Without synthesis, ordinary enumeration can still use projection
+    # alone. The paid walk must account for the missing declaration.
+    standalone = mixed[mixed.index("token : type"):]
+    routes.write_text(standalone + "%query all p id\n")
+    rows = run(routes).splitlines()
+    assert rows.count("p id") == 3 or rows == ["p id", "p id", "unresolved"]
+    draws = run("--draw", routes).splitlines()
+    assert all(r.endswith(") p id") for r in draws)
+    assert sorted(r.split()[0] for r in draws) == ["0", "10", "11"]
+    # Unlike bridge, an arbitrary result family can escape both indices.
+    # Its later declaration must keep the mixed enumeration incomplete.
+    routes.write_text(mixed + "magic : {0 t : type} -> t\n%query all p id\n")
+    assert run(routes).splitlines() == ["p id"] * 3 + ["unresolved"]
+    draws = run("--draw", routes).splitlines()
+    assert draws[-1] == "unresolved" and draws[1::2] == ["p id"] * 3
+
+    # Only one of these constructors has a projected rule. Each still
+    # owns two different proofs of the comparison. Use the exact goal
+    # and proof graph to distinguish them from duplicate search paths.
+    arms = ["first : p id\n", "extra : lt 1 2 -> p id\n",
+            "bridge : lt 1 2 -> (token -o token) -> p id\n"]
+    claims = ["first", "extra decide", "extra truth",
+              "bridge decide (i => i)", "bridge truth (i => i)"]
+    for order in (arms, arms[::-1]):
+        sig = family + "truth : lt 1 2\n" + "".join(order)
+        routes.write_text(sig + "%query all p id\n")
+        assert run(routes) == "p id\n" * len(claims)
+        paths = run("--draw", routes).splitlines()
+        assert paths[1::2] == ["p id"] * len(claims)
+        routes.write_text(sig + "%query p id\n")
+        expected = []
+        for term in claims:
+            proof.write_text(f"pick = x\n%check {term} : p id\n")
+            expected.append(run("--compile-proof", proof, routes))
+        actual = [run("--proof-graph", "--range", "--bits", path.split()[0], routes)
+                  for path in paths[::2]]
+        assert sorted(actual) == sorted(expected)
+
     # The arithmetic setup fixes the input before any proof is admissible.
     routes.write_text(preamble + "p : nat -> type\nok : p 2\n"
                       "wrong : (token -o token) -> p 3\n%query all p (1+1)\n")

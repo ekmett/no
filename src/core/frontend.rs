@@ -379,12 +379,14 @@ pub enum ProofRoute {
     Lf,
     // Both LF resolution and the original spelling can contribute.
     Mixed,
+    // A checked call with as-yet unknown arguments inherits LF premises.
+    Open,
 }
 
 pub struct Query {
     pub returned: Returned,
     checked_head: bool,
-    pub closed_route: Option<ProofRoute>,
+    pub family_route: Option<ProofRoute>,
     pub bindings: Vec<(String, Id)>,
     pub setup: Vec<Id>,
     pub nodes: Vec<Term>,
@@ -999,8 +1001,9 @@ impl Program {
     pub(crate) fn register_object(&mut self, k: &Kernel, id: Id, line: usize) {
         let mut ty = k.constant_type(id);
         let mut inspect = false;
-        while let Node::Pi(_, dom, body, _) = k.node(ty) {
-            inspect |= matches!(k.node(dom), Node::Pi(..))
+        while let Node::Pi(_, dom, body, binder) = k.node(ty) {
+            inspect |= matches!(binder, Binder::Named(_)) && k.maybe_premise(dom, body)
+                || matches!(k.node(dom), Node::Pi(..))
                 || matches!(k.node(dom), Node::Const | Node::App(..))
                     && k.rigid_head(dom).is_none();
             ty = body;
@@ -1317,7 +1320,7 @@ impl Query {
             pattern: None,
             forced: Vec::new(),
             checked_head: false,
-            closed_route: None,
+            family_route: None,
             returned: Returned::default(),
             public: Vec::new(),
             lists: Vec::new(),

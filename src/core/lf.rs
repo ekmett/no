@@ -1459,13 +1459,43 @@ impl Kernel {
     // Remove the innermost hypothesis if it does not occur, including
     // in erased positions. Older free indices still have to move down.
     pub fn strengthen(&mut self, t: Id) -> Result<Option<Id>, String> {
-        if self.uses_index(t, 0)? {
+        if self.uses_index(t, 0, false)? {
             return Ok(None);
         }
         // The replacement is unreachable by the occurrence check above.
         self.subst(t, TYPE).map(Some)
     }
-    fn uses_index(&mut self, t: Id, i: usize) -> Result<bool, String> {
+
+    // A body with exactly one loose variable level necessarily
+    // mentions the innermost binder. Otherwise inspect it on demand.
+    pub(crate) fn maybe_premise(&self, dom: Id, body: Id) -> bool {
+        !matches!(dom, TYPE | NAT | INT)
+            && self.list_element(dom).is_none()
+            && (self.fixed_under(body, 0) || !self.fixed_under(body, 1))
+    }
+
+    // A named object can be supplied as a proof only if neither
+    // a later domain nor the result refers to this binder. In a
+    // matcher, earlier holes were created outside this binder.
+    pub fn named_premise(&mut self, dom: Id, body: Id) -> Result<bool, String> {
+        if !self.maybe_premise(dom, body) {
+            return Ok(false);
+        }
+        if self.uses_index(body, 0, true)? {
+            return Ok(false);
+        }
+        let mut ty = self.whnf(dom)?;
+        if matches!(ty, TYPE | NAT | INT) || self.list_element(ty).is_some() {
+            return Ok(false);
+        }
+        while let Pi(_, _, rest, _) = self.node(ty) {
+            self.tick()?;
+            ty = self.whnf(rest)?;
+        }
+        Ok(ty != TYPE)
+    }
+
+    fn uses_index(&mut self, t: Id, i: usize, outer_holes: bool) -> Result<bool, String> {
         let mut pending = vec![(t, i)];
         while let Some((id, depth)) = pending.pop() {
             if self.fixed_under(id, depth) {
@@ -1475,7 +1505,7 @@ impl Kernel {
             let mut node = self.node(id);
             match node {
                 Var(j) if depth == j => return Ok(true),
-                Symbol(_) => return Err("unresolved symbol under a binder".into()),
+                Symbol(_) if !outer_holes => return Err("unresolved symbol under a binder".into()),
                 _ => {
                     let start = pending.len();
                     let mut i = 0;

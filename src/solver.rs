@@ -1240,6 +1240,7 @@ impl State {
         let (Goal::Run(id) | Goal::Prove(id) | Goal::Operand(id)) = goal else {
             unreachable!()
         };
+        let request = payment.as_ref().map(|(_, q)| *q);
         let conversion = payment
             .as_mut()
             .filter(|(_, query)| program.has_views(query))
@@ -1310,7 +1311,7 @@ impl State {
             {
                 return Step::Fail;
             }
-            return self.clauses(id, program, view.family.clone(), args, decoded);
+            return self.clauses(id, program, view.family.clone(), args, decoded, request);
         }
         if name == builtin::NEGATE {
             return self.guard_step(self.decision(id, p), id, conversion);
@@ -1422,7 +1423,7 @@ impl State {
             }
             return self.branch(program, id, args, alternatives);
         }
-        self.clauses(id, program, name, args, decoded)
+        self.clauses(id, program, name, args, decoded, request)
     }
 
     fn resolve_operands(&self, slots: &mut [Id], left: &mut usize) -> bool {
@@ -1521,6 +1522,7 @@ impl State {
         name: String,
         args: Vec<Id>,
         decoded: bool,
+        query: Option<&Query>,
     ) -> Step {
         let mut found = false;
         let mut alternatives = Vec::new();
@@ -1561,7 +1563,15 @@ impl State {
             }
         }
         if !found {
-            if program.blocked(&name) {
+            // A typed LF premise can have owners but no executable
+            // first-order clause. Its projection remains inconclusive.
+            if program.blocked(&name)
+                || decoded
+                    && query.is_some_and(|q| q.family_route.is_some() && id != q.root)
+                    && program
+                        .rigid_head(&name)
+                        .is_some_and(|id| program.resolution.contains_key(&Some(id)))
+            {
                 return Step::Wait;
             }
             return Step::Error(format!(
@@ -3110,7 +3120,14 @@ impl State {
                                 }
                             }
                             self.delayed.remove(pos);
-                            return self.clauses(i, prog, name.clone(), args.clone(), decoded);
+                            return self.clauses(
+                                i,
+                                prog,
+                                name.clone(),
+                                args.clone(),
+                                decoded,
+                                Some(query),
+                            );
                         }
                     }
                     Step::Wait
@@ -3954,6 +3971,15 @@ fn drive(
                         visit(k, &text)?;
                         break None;
                     }
+                    if let Some((d, _)) = &mut decoder {
+                        // A combined walk commits only after the entire source.
+                        if !d.combined {
+                            d.answered = true;
+                        }
+                        if unresolved {
+                            d.unresolved();
+                        }
+                    }
                     if !query.all {
                         return Ok(text);
                     }
@@ -3985,7 +4011,14 @@ fn drive(
                     };
                     unresolved = true;
                     s.delayed.remove(pos);
-                    s.clauses(id, prog, name.clone(), args.clone(), decoder.is_some())
+                    s.clauses(
+                        id,
+                        prog,
+                        name.clone(),
+                        args.clone(),
+                        decoder.is_some(),
+                        Some(query),
+                    )
                 }
                 (step, _) => step,
             };
@@ -4330,10 +4363,10 @@ fn drive(
     // An enclosing derivation consumes just the answer text. A
     // nullary proposition can itself be named no_answer or unresolved.
     if let Some((d, _)) = decoder {
-        if d.combined {
-            if unresolved && out.is_empty() {
-                d.unresolved();
-            }
+        if unresolved {
+            d.unresolved();
+        }
+        if d.combined || d.answered {
             return Ok(out);
         }
     }

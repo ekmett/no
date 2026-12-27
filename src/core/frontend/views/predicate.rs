@@ -24,6 +24,10 @@ enum Dispatch {
     Forward(Predicate),
 }
 
+// A direct named slot can already have an exact selector. Track actual
+// premise edges separately so an open request keeps that selector.
+type Callers<'a> = HashMap<(&'a str, usize), BTreeSet<(usize, bool)>>;
+
 impl Predicate {
     pub fn apply(&self, args: &[Id], nodes: &mut Vec<Term>) -> Vec<Id> {
         let mut slots = Vec::with_capacity(self.nodes.len());
@@ -248,7 +252,7 @@ impl Program {
     }
 
     // Work backwards only along typed proof premises reachable from a
-    // concrete request. A family may be both the starting point of a
+    // checked pattern. A family may be both the starting point of a
     // cycle and a consumer of another family in that cycle.
     fn lf_callers<'a>(
         &'a self,
@@ -256,9 +260,9 @@ impl Program {
         unsupported: &HashMap<String, String>,
         premises: &[usize],
         mut roots: Vec<(&'a str, usize)>,
-    ) -> Result<HashSet<(&'a str, usize)>, String> {
+    ) -> Result<Callers<'a>, String> {
         use crate::frontend::Argument;
-        let mut callers = HashSet::new();
+        let mut callers = Callers::new();
         if premises.is_empty() {
             return Ok(callers);
         }
@@ -269,7 +273,7 @@ impl Program {
             clauses
                 .entry((c.name.as_str(), c.head.len()))
                 .or_insert_with(Vec::new)
-                .push(c);
+                .push(i);
         }
         let mut hidden = HashSet::new();
         if roots.iter().any(|key| clauses.contains_key(key)) {
@@ -284,10 +288,23 @@ impl Program {
         let mut users = HashMap::new();
         let mut todo = Vec::new();
         while let Some(parent) = roots.pop() {
-            let Some(arms) = clauses.remove(&parent) else {
+            let Some(arms) = clauses.get_mut(&parent) else {
                 continue;
             };
-            for c in arms {
+            // Retain family keys for the nullary-fact check after
+            // consuming their work list. Keep each actual owner so
+            // query-specific clashes can exclude it independently.
+            for index in std::mem::take(arms) {
+                let c = &self.clauses[index];
+                if c.spine.iter().any(|a| matches!(a, Argument::Explicit(_)))
+                    && self.named_rule(k, c, |f| clauses.contains_key(&(f, 0)))?
+                {
+                    let owners = callers.entry(parent).or_default();
+                    if owners.is_empty() {
+                        todo.push(parent);
+                    }
+                    owners.insert((index, false));
+                }
                 for arg in &c.spine {
                     k.tick()?;
                     let Argument::Premise(i) = arg else { continue };
@@ -313,21 +330,66 @@ impl Program {
                             }
                         }
                     }
-                    list.push(parent);
+                    list.push((parent, index));
                 }
             }
         }
         while let Some(child) = todo.pop() {
             if let Some(edges) = users.remove(&child) {
-                for parent in edges {
+                for (parent, index) in edges {
                     k.tick()?;
-                    if callers.insert(parent) {
+                    let owners = callers.entry(parent).or_default();
+                    if owners.is_empty() {
                         todo.push(parent);
                     }
+                    owners.insert((index, true));
                 }
             }
         }
         Ok(callers)
+    }
+
+    fn named_rule(
+        &self,
+        k: &mut Kernel,
+        c: &crate::frontend::Clause,
+        has_premises: impl Fn(&str) -> bool,
+    ) -> Result<bool, String> {
+        let Some(label) = c.constructor.as_deref() else {
+            return Ok(false);
+        };
+        let mut ty = match self.projection(label) {
+            Some(p) if p.steps.is_empty() => p.ty,
+            Some(_) => return Ok(false),
+            None => {
+                let Ok(id) = k.lookup(label) else {
+                    return Ok(false);
+                };
+                k.constant_type(id)
+            }
+        };
+        while let Node::Pi(q, dom, body, binder) = k.node(ty) {
+            k.tick()?;
+            ty = body;
+            if !matches!(binder, crate::lf::Binder::Named(_)) || !k.named_premise(dom, body)? {
+                continue;
+            }
+            // The existing selector already enumerates erased slots
+            // drawn from a family of ordinary nullary facts.
+            if q == crate::usage::Qty::Zero {
+                let key = k.whnf(dom)?;
+                if k.rigid_head(key) == Some(key)
+                    && !self.resolution.contains_key(&Some(key))
+                    && !self.resolution.contains_key(&None)
+                    && k.spelling(key)
+                        .is_some_and(|f| !self.incomplete_family(f) && !has_premises(f))
+                {
+                    continue;
+                }
+            }
+            return Ok(true);
+        }
+        Ok(false)
     }
 
     fn hypothetical(k: &mut Kernel, id: Id) -> Result<Option<Id>, String> {
@@ -339,15 +401,111 @@ impl Program {
             let Node::Pi(_, dom, body, binder) = k.node(wh) else {
                 return Ok(if higher { k.rigid_head(wh) } else { None });
             };
-            if binder == crate::lf::Binder::Arrow && !higher {
-                let domain = k.whnf(dom)?;
-                higher = matches!(k.node(domain), Node::Pi(..));
+            if !higher {
+                higher = match binder {
+                    crate::lf::Binder::Arrow => {
+                        let domain = k.whnf(dom)?;
+                        matches!(k.node(domain), Node::Pi(..))
+                    }
+                    crate::lf::Binder::Named(_) => k.named_premise(dom, body)?,
+                    crate::lf::Binder::Implicit => false,
+                }
             }
             ty = body;
         }
     }
 
-    fn resolve_ground(
+    // A missing or incomplete clause still cannot apply across a rigid
+    // constructor clash. Use the checked declaration IDs on the original
+    // spines. A per-clause realignment may change the caller's coordinates.
+    pub fn excludes(
+        &self,
+        k: &mut Kernel,
+        q: &super::Query,
+        args: &[Id],
+        object: Id,
+        family: Id,
+    ) -> Result<bool, String> {
+        use Node::{App, Integer, Num, Pi};
+        if q.plans().is_some()
+            || !q.setup.is_empty()
+            || k.rigid_head(family) != Some(family)
+            || !matches!(&q.pattern()[q.root], Term::Call(name, _) if k.lookup(name) == Ok(family))
+        {
+            return Ok(false);
+        }
+        let mut ty = k.constant_type(object);
+        while let Pi(_, _, body, _) = k.node(ty) {
+            k.tick()?;
+            ty = body;
+        }
+        let mut clash = false;
+        for &slot in args.iter().rev() {
+            k.tick()?;
+            let App(head, mut field) = k.node(ty) else {
+                return Ok(false);
+            };
+            match (&q.pattern()[slot], k.node(field)) {
+                (Term::Call(name, _), _) => {
+                    while let App(f, _) = k.node(field) {
+                        k.tick()?;
+                        field = f;
+                    }
+                    if let (Some(a), Some(b)) = (k.rigid_head(field), self.rigid_head(name)) {
+                        clash |= a != b;
+                    }
+                }
+                (Term::Num(a), Num(b)) | (Term::Integer(a), Integer(b)) => clash |= !a.same(b),
+                _ => (),
+            }
+            ty = head;
+        }
+        Ok(clash && ty == family)
+    }
+
+    // Only declarations that reach a suspended premise inherit LF search.
+    // Retain the branch unless every such declaration provably clashes with
+    // the written call. A reducible name may rearrange the actual arguments.
+    fn inherits(
+        &self,
+        k: &mut Kernel,
+        q: &super::Query,
+        key: (&str, usize),
+        callers: &Callers<'_>,
+        open: bool,
+    ) -> Result<bool, String> {
+        let Some(owners) = callers.get(&key) else {
+            return Ok(false);
+        };
+        let Term::Call(name, args) = &q.pattern()[q.root] else {
+            return Ok(true);
+        };
+        let Ok(family) = k.lookup(name) else {
+            return Ok(true);
+        };
+        if name != key.0 || args.len() != key.1 {
+            return Ok(true);
+        }
+        for &(i, edge) in owners {
+            k.tick()?;
+            if open && !edge {
+                continue;
+            }
+            let c = &self.clauses[i];
+            if self.projection(c.identity()).is_some() {
+                return Ok(true);
+            }
+            let Ok(id) = k.lookup(&c.label) else {
+                return Ok(true);
+            };
+            if !self.excludes(k, q, args, id, family)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    fn resolve_families(
         &self,
         k: &mut Kernel,
         unsupported: &HashMap<String, String>,
@@ -372,11 +530,19 @@ impl Program {
             }
             k.charge(q.pattern().len());
             k.check_budget()?;
-            if q.pattern()
-                .iter()
-                .all(|t| matches!(t, Term::Call(..) | Term::Num(_) | Term::Integer(_)))
-            {
-                requests.push((i, self.canonical(name, args.len())));
+            // Only inherit open calls with the original family coordinates.
+            // A projection can hide an operand whose type is still unknown.
+            let direct = k.lookup(name).is_ok_and(|id| k.rigid_head(id) == Some(id));
+            let mut open = false;
+            if q.pattern().iter().all(|t| match t {
+                Term::Free => {
+                    open = true;
+                    direct
+                }
+                Term::Call(..) | Term::Num(_) | Term::Integer(_) => true,
+                _ => false,
+            }) {
+                requests.push((i, self.canonical(name, args.len()), open));
             }
         }
         if requests.is_empty() {
@@ -389,9 +555,13 @@ impl Program {
             requests.iter().map(|r| r.1).collect(),
         )?;
         let mut selected = Vec::new();
-        for (i, key) in requests {
-            let inherited = callers.contains(&key);
-            if inherited || unsupported.contains_key(key.0) {
+        for (i, key, open) in requests {
+            let inherited = self.inherits(k, &self.queries[i], key, &callers, open)?;
+            if open {
+                if inherited {
+                    selected.push((i, ProofRoute::Open));
+                }
+            } else if inherited || unsupported.contains_key(key.0) {
                 let written = inherited || active.is_some_and(|set| set.contains(&key));
                 selected.push((
                     i,
@@ -446,8 +616,8 @@ impl Program {
             && self.blocked.is_empty()
             && self.projections.values().all(|p| !p.steps.is_empty())
         {
-            for (i, route) in self.resolve_ground(k, &unsupported, premises, None)? {
-                self.queries[i].closed_route = Some(route);
+            for (i, route) in self.resolve_families(k, &unsupported, premises, None)? {
+                self.queries[i].family_route = Some(route);
             }
             return Ok(());
         }
@@ -496,19 +666,9 @@ impl Program {
                 k.tick()?;
                 first_order &= !matches!(t, Term::Pending | Term::Apply(..));
             }
-            if !first_order {
-                // A suspended premise is still an alternative under the
-                // reduced family. Forward its head but retain the LF owner.
-                // If the projection cannot express the missing branch,
-                // propagate incomplete coverage through the caller graph.
-                let Some(view) = view else { continue };
-                k.charge(c.body.len());
-                k.check_budget()?;
-                if !c.body.iter().any(|&i| matches!(c.nodes[i], Term::Pending)) {
-                    self.blocked.insert(view.family.clone());
-                    continue;
-                }
-            }
+            // This view retains every input. A higher-order slot can be
+            // implicit in the proof spine with no Pending node in the
+            // body. Forward its result too, but retain the LF owner.
             if let Some(view) = view {
                 for _ in 0..view.cost {
                     k.tick()?;
@@ -569,8 +729,8 @@ impl Program {
                 }
             }
         }
-        for (i, route) in self.resolve_ground(k, &unsupported, premises, Some(&active))? {
-            self.queries[i].closed_route = Some(route);
+        for (i, route) in self.resolve_families(k, &unsupported, premises, Some(&active))? {
+            self.queries[i].family_route = Some(route);
         }
         Ok(())
     }

@@ -9,7 +9,7 @@ use crate::lf_parse::{
 use crate::number::{Pool, Word};
 use crate::synth::Depth;
 mod hints;
-mod queries;
+pub(crate) mod queries;
 
 pub enum Export {
     Linear(Option<String>),
@@ -201,7 +201,17 @@ fn discover(
     let answers_for = task.as_ref().map(|t| t.output);
     let queries = input.has_queries();
     let all_queries = answers_for.is_some() && input.has_all_queries();
-    let Some(request) = input.synthesis(k, verbose)? else {
+    // A ranked census has a single public key. An explicit depth
+    // still requires a real synthesis request in the source.
+    let request = if depth.is_none()
+        && matches!(answers_for,
+            Some(Output::Decode { walk, .. }) if !matches!(walk.mode, Mode::Ordinary | Mode::Answers)
+        ) {
+        input.query_walk(k)?
+    } else {
+        input.synthesis(k, verbose)?
+    };
+    let Some(request) = request else {
         if depth.is_some() {
             return Err("--synth-depth requires a %synth request".into());
         }
@@ -308,11 +318,12 @@ fn drive(
     let mut queried = false;
     let mut supplied = false;
     let mut incomplete = false;
+    let bounded = !proof && matches!(walk.mode, Mode::Tree(_));
     let (result, completion) = crate::decoder::explore(
         walk,
         &mut Pool::new(),
         budget,
-        census.is_some() || all || !proof && matches!(walk.mode, Mode::Tree(_)),
+        census.is_some() || all || bounded,
         (census.is_none() && (proof || ordinary && !all)).then_some(header.as_str()),
         |d, p, left| {
             d.combined = true;
@@ -359,7 +370,7 @@ fn drive(
                         table.check(k, program)?;
                         bound = table.bound(k, program, objects)?;
                     }
-                    let result = queries::path(k, program, objects, d, p, output)?;
+                    let result = queries::path(k, program, objects, d, p, output, None)?;
                     if let (Some(table), Some(claim)) = (&census, &result) {
                         key = Some(table.key(k, &program.queries[0], claim)?);
                     }
@@ -387,14 +398,27 @@ fn drive(
                 // publish a diagnostic from a suspended attempt.
                 return Ok("no_answer\n".into());
             }
+            // A successful continuation can still leave an earlier query
+            // incomplete. Only finished probes own a coverage result.
+            if d.pending == 0 && d.incomplete {
+                if census.is_some() {
+                    return Err("unresolved branch in answer enumeration".into());
+                }
+                incomplete = true;
+            }
             // A first answer may come from another interval. An
             // enumeration cannot silently omit an unprintable answer.
             let attempt = if let Some(reason) = d.rejected.take() {
-                if all || census.is_some() {
-                    return Err(reason);
+                if bounded {
+                    d.unresolved();
+                    Ok(None)
+                } else {
+                    if all || census.is_some() {
+                        return Err(reason);
+                    }
+                    export_error.get_or_insert_with(|| reason.clone());
+                    Err(reason)
                 }
-                export_error.get_or_insert_with(|| reason.clone());
-                Err(reason)
             } else {
                 attempt
             };
@@ -446,6 +470,7 @@ fn drive(
             }
             match attempt {
                 Ok(Some(text)) => {
+                    d.answered = true;
                     accepted = true;
                     if let Some(reply) = reply {
                         answers.get_or_insert_with(String::new).push_str(&reply);

@@ -2,10 +2,47 @@
 //! address. Only owned output escapes the enclosing declaration trial.
 use crate::cli::{Output, ProofFormat};
 use crate::decoder::Decoder;
-use crate::frontend::Program;
+use crate::frontend::{Program, Query};
 use crate::lf::{Id, Kernel};
 use crate::number::Pool;
 use crate::{relational, solver};
+
+// A stand-alone typed query has one immutable signature. Reuse its
+// classification, but trial allocations and solver state are per draw.
+pub(crate) fn probe(
+    k: &mut Kernel,
+    (program, objects, q): (&Program, &[Id], &Query),
+    d: &mut Decoder,
+    p: &mut Pool,
+    left: &mut usize,
+    output: &Output,
+    route: relational::Route,
+) -> Result<String, String> {
+    d.combined = true;
+    if !d.ordinary() {
+        d.resume(left, 0);
+    }
+    let answer = k.trial(left, |k| {
+        let result = path(k, program, objects, d, p, output, Some((q, route)))?;
+        if d.census && d.incomplete && d.pending == 0 {
+            return Err("unresolved branch in answer enumeration".into());
+        }
+        d.answered = result.is_some();
+        Ok(result.unwrap_or_else(|| {
+            if d.incomplete {
+                "unresolved\n".into()
+            } else {
+                "no_answer\n".into()
+            }
+        }))
+    });
+    *left = d.available(*left);
+    if *left == 0 {
+        d.answered = false;
+        return Ok("budget_exhausted\n".into());
+    }
+    answer
+}
 
 pub(super) fn path(
     k: &mut Kernel,
@@ -14,6 +51,7 @@ pub(super) fn path(
     d: &mut Decoder,
     p: &mut Pool,
     output: &Output,
+    prepared: Option<(&Query, relational::Route)>,
 ) -> Result<Option<String>, String> {
     let proof = match output {
         Output::Proof(format) => Some(*format),
@@ -28,7 +66,11 @@ pub(super) fn path(
     // Fresh per draw. Relative wide-number IDs in queries refer to the
     // signature *after* the current assignments and their declarations.
     let mut search_pool = k.pool().clone();
-    for q in &program.queries {
+    let queries = match prepared {
+        Some((q, _)) => std::slice::from_ref(q),
+        None => &program.queries,
+    };
+    for q in queries {
         if (proof.is_some() || certify) && q.all {
             return Err("proof output expects a single answer per query".into());
         }
@@ -38,10 +80,6 @@ pub(super) fn path(
         }
         let before = k.remaining_steps();
         let mut left = before;
-        if census && relational::needs_resolution(k, program, q, &mut left)? {
-            k.charge(before - left);
-            return Err("incomplete query coverage in answer enumeration".into());
-        }
         let resolved = if typed && !certify {
             let target = if reconstruct {
                 relational::Output::Proof(None)
@@ -50,7 +88,15 @@ pub(super) fn path(
             } else {
                 relational::Output::Answer
             };
-            relational::answer_with(k, objects, program, q, target, &mut left, Some((d, p)))
+            relational::answer_with(
+                k,
+                objects,
+                program,
+                q,
+                target,
+                &mut left,
+                Some((d, p, prepared.map(|(_, route)| route))),
+            )
         } else {
             Ok(relational::Resolution::FirstOrder)
         };
@@ -71,8 +117,8 @@ pub(super) fn path(
             let before = left;
             left = d.available(left);
             k.reserve_steps(0);
-            let alias = matches!(resolved, relational::Resolution::ProjectedProof);
-            let target = if reconstruct || alias {
+            let projected = matches!(resolved, relational::Resolution::ProjectedProof);
+            let target = if reconstruct || projected {
                 solver::Output::Proof(k)
             } else if certify {
                 solver::Output::Certify(k, None)
@@ -88,13 +134,20 @@ pub(super) fn path(
             d.restore_slice(k);
             k.charge(before - left);
             let mut text = answer?;
-            if alias && !text.is_empty() {
+            if projected && !text.is_empty() {
                 let source = crate::lf_parse::Candidates {
                     objects,
                     scope: &program.scope,
                 };
-                let Some(retained) =
-                    relational::distinct_projection(k, q, source, text, proof.is_some(), witness)?
+                let Some(retained) = relational::distinct_projection(
+                    k,
+                    program,
+                    q,
+                    source,
+                    text,
+                    proof.is_some(),
+                    witness,
+                )?
                 else {
                     return Ok(None);
                 };
@@ -103,7 +156,7 @@ pub(super) fn path(
             }
             // A failed reconstruction rejects this candidate while
             // earlier choices are still live, before publishing it.
-            if !alias && !census && proof.is_some() && typed && !text.is_empty() {
+            if !projected && !census && proof.is_some() && typed && !text.is_empty() {
                 crate::lf_parse::check_answer(k, q, &text)?;
             }
             text

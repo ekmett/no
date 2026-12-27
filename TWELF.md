@@ -249,14 +249,14 @@ repeated passes consume the same fuel. `budget_exhausted` reports
 discovery running out of steps. Replaying a candidate against the
 original query has a separate checking budget.
 
-Higher-order search does not enumerate derivations or implement general
-higher-order unification. A first-order projection can still supply a
-checked answer. If it cannot account for an unexplored rule, a failed
-projection reports `unresolved`. This also applies to `%query all`,
-which uses the first-order projection. Decoded search reports an error
-when a higher-order rule lacks a projection that preserves its blocked
-obligations. A retained suspension lets first-order guards rule out its
-branch. Ordinary predicate callbacks still use first-order application.
+Higher-order search is bounded and does not implement general
+higher-order unification. A typed call can use LF resolution and
+first-order search on the same addressed paths. This includes
+[some open enumerations](LF.md#shared-unknowns-in-higher-order-judgments)
+through higher-order premises. A checked answer can coexist with
+`unresolved` if either route leaves an alternative open. A retained
+suspension lets first-order guards rule out its branch. Ordinary
+predicate callbacks still use first-order application.
 
 ## Modes
 

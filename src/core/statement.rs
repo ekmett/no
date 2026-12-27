@@ -135,6 +135,22 @@ impl Parser {
         self.begin(k, verbose, None, false)
     }
 
+    /// Several paid queries share one address. Keep the checked
+    /// signature and pending declarations for every attempted suffix.
+    /// A single query can still use its fixed projection and cache.
+    pub fn query_walk<'a>(
+        &'a mut self,
+        k: &'a mut Kernel,
+    ) -> Result<Option<Synthesis<'a>>, String> {
+        let multiple = self
+            .tokens
+            .iter()
+            .filter(|t| t.text == "%query")
+            .nth(1)
+            .is_some();
+        self.begin(k, false, None, multiple)
+    }
+
     /// A recipient binding or expected query couples all claims. Keep
     /// a query-only sequence inside the same declaration checkpoint.
     pub fn certification<'a>(
@@ -221,7 +237,9 @@ impl Synthesis<'_> {
     }
 
     pub fn has_tail(&self) -> bool {
-        !self.input.peek().is_empty() || !self.input.pending_search.is_empty()
+        // A query-only checkpoint has no filling whose continuation could fail.
+        self.first.is_some()
+            && (!self.input.peek().is_empty() || !self.input.pending_search.is_empty())
     }
 
     // A failed path spends its fuel but leaves no declarations, raw term

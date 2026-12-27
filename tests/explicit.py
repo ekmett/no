@@ -167,7 +167,17 @@ with tempfile.TemporaryDirectory() as tmp:
     assert run(no, "--proof-graph", source) == compile_proof(source, claims)
     source.write_text(header + "token : type\ntiny : (token -o token) -> p 2\n" + query)
     assert "deep" in run(no, "--proof", source)
-    assert run(no, "--proof-graph", source) == compile_proof(source, "%check tiny (x => x) : p 2\n")
+    expected = compile_proof(source, "%check tiny (x => x) : p 2\n")
+    assert run(no, "--proof-graph", source) == expected
+    # A checked text answer is provisional until its graph is accepted.
+    # The same draw must continue past the rejected graph to the LF arm.
+    for seed in range(32):
+        flags = ("--draw", "--seed", str(seed))
+        if "deep" in run(no, "--proof", *flags, source):
+            assert run(no, "--proof-graph", *flags, source) == expected
+            break
+    else:
+        raise AssertionError("no draw reached the oversized alternative")
 
     # Each claim needs its own check, including the last one. Closed
     # applications can coincide structurally across independent parses.

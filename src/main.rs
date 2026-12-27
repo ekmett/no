@@ -306,15 +306,16 @@ fn program(
         (graph_mode && certificates.is_empty()).then(|| lf_parse::QueryGraph::new(&program.scope));
     if let Output::Decode { walk, .. } = output {
         let [query] = program.queries.as_slice() else {
-            return Err("bit search expects one query".into());
+            return Err(if matches!(walk.mode, decoder::Mode::Answers) {
+                "--draw-answers requires one typed scalar query"
+            } else {
+                "bit search expects one query"
+            }
+            .into());
         };
         let typed = query.typed(&kernel);
         if graph_mode && !typed {
             return Err("--proof-graph requires typed queries".into());
-        }
-        let mut budget = budget;
-        if typed && relational::needs_resolution(&mut kernel, &program, query, &mut budget)? {
-            return Err("higher-order LF resolution is unavailable for decoded search".into());
         }
         // Fixed addresses and selected census witnesses get exactly
         // one read. Other graph walks can decline a candidate in place.
@@ -328,7 +329,7 @@ fn program(
         };
         let result = decoder::walk(
             &walk,
-            &program,
+            (&program, &objects),
             query,
             &mut search_pool,
             budget,
@@ -367,6 +368,28 @@ fn program(
         let typed = q.typed(&kernel);
         if graph_mode && !typed {
             return Err("--proof-graph requires typed queries".into());
+        }
+        if typed
+            && q.all
+            && q.family_route == Some(frontend::ProofRoute::Open)
+            && matches!(output, Output::Normal | Output::Witness)
+        {
+            let export = if matches!(output, Output::Witness) {
+                decoder::Export::Witness
+            } else {
+                decoder::Export::Answers
+            };
+            let result = decoder::walk(
+                &decoder::Walk::ordinary(),
+                (&program, &objects),
+                q,
+                &mut search_pool,
+                budget,
+                export,
+                &mut kernel,
+            )?;
+            print!("{}", result.unwrap_or_else(|| "no_answer\n".into()));
+            continue;
         }
         let resolved =
             if typed && matches!(output, Output::Normal | Output::Proof(_) | Output::Witness) {

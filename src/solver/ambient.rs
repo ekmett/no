@@ -643,7 +643,7 @@ fn census(program: &Program, k: &mut Kernel, seed: u64) -> Vec<String> {
     let mut p = k.pool().clone();
     let Some(output) = decoder::walk(
         &mode,
-        program,
+        (program, &[]),
         &program.queries[0],
         &mut p,
         1_000_000,

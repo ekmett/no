@@ -157,7 +157,7 @@ fn collect(
     let mut kernel = Kernel::new(1_000_000);
     let mut parser = discovery::parser(&source)?;
     parser.run(&mut kernel, false)?;
-    let program = parser.into_program().0;
+    let (program, objects, _) = parser.into_program();
     let mut pool = kernel.pool().clone();
     assert!(ACTIVE
         .replace(Some(Observed {
@@ -167,7 +167,7 @@ fn collect(
         .is_none());
     let result = walk(
         mode,
-        &program,
+        (&program, &objects),
         &program.queries[0],
         &mut pool,
         budget,

@@ -120,6 +120,72 @@ go : allDifferent [A,B] -o wire A B -o flip C -o plan A B C
     live = delayed.replace("low : flip 0\nhigh : flip 1", "").replace("plan _ _ _", "plan 0 1 _")
     assert "undefined relation flip/1" in run(live, error=True)
 
+    # A joint path needs no synthesized prefix. Identically named
+    # variables in separate queries still have independent scopes.
+    def query_sequence():
+        facts = "p : nat -> type\nq : nat -> type\np0 : p 0\np1 : p 1\nq2 : q 2\nq3 : q 3\n"
+        pair = facts + "%query p X\n%query q X\n"
+        expected = set(itertools.product(("p 0", "p 1"), ("q 2", "q 3")))
+        checker = Path(sys.argv[2]).resolve() if len(sys.argv) > 2 else binary
+        proof = Path(directory) / "pair.proof"
+        def verify_pair(src, *flags):
+            rows = run(src, *flags)
+            starts = rows[::2]
+            partition(starts)
+            results = []
+            for line, second in zip(starts, rows[1::2]):
+                address, _, _, first = bounded(line)
+                results.append((first, second))
+                replay = ("--range", "--bits", address)
+                assert run(pair, *replay) == [line, second]
+                text = run(pair, *replay, "--proof")
+                proof.write_text("\n".join(text) + "\n")
+                expected_graph = subprocess.check_output(
+                    [checker, "--compile-proof", proof, file], text=True, timeout=15)
+                assert run(pair, *replay, "--proof-graph") == expected_graph.splitlines()
+                assert run(pair, "--verify-proof", proof) == ["verified 2 LF obligations"]
+            assert len(results) == len(expected) and set(results) == expected
+        verify_pair(pair, "--bit-depth", "4")
+        # A status name can be the answer of two distinct proofs.
+        # The bounded walk sees both even without an explicit "all".
+        goal = "no_answer : type\na : no_answer\nb : no_answer\n%query no_answer"
+        rows = run(goal, "--bit-depth", "1")
+        partition(rows)
+        assert [bounded(row)[3] for row in rows] == ["no_answer", "no_answer"]
+        assert len(run(goal, "--draw")) == 1
+        forced = "u : type\ng : u\n%synth permit : u\n"
+        filled = run(forced + goal, "--bit-depth", "1")
+        assert sorted(row.split()[0] for row in filled[::2]) == sorted(row.split()[0] for row in rows)
+        assert filled[1::2] == ["no_answer", "no_answer"]
+
+        verify_pair(pair.replace("%query ", "%query all "), "--draw", "--seed", "4")
+        assert "one typed scalar query" in run(pair, "--draw-answers", error=True)
+        assert "requires a %synth" in run(pair, "--bits", "-", "--synth-depth", "1", error=True)
+        assert "budget_exhausted" in run(pair, "--bits", "01", "--steps", "1", "--proof", error=True)
+
+        # An empty second query discards the first claim, including
+        # when there is no synthesis to retry.
+        miss = pair.replace("q X", "q 7")
+        for flags in [("--draw",), ("--bit-depth", "2")]:
+            assert run(miss, *flags) == ["no_answer"]
+            assert "no_answer" in run(miss, *flags, "--proof", error=True)
+
+        # The second query keeps its choices after a higher-order proof.
+        mixed = (facts + "u : type\ntoken : type\nlift : (u -o u) -> token\nwin : type\n"
+                 "join : lt 1 2 -> token -> win\n%query win\n%query p _")
+        graph = run(mixed, "--draw", "--seed", "5", "--proof-graph")
+        proof.write_text("\n".join(graph) + "\n")
+        subprocess.check_call([checker, "--verify-proof", proof, file], stdout=subprocess.DEVNULL,
+                              timeout=15)
+
+        # Raw answers remain available when one relation has no LF proof.
+        raw = facts + "%rule visit : stop 7\n%query p X\n%query stop Y\n"
+        assert run(raw, "--draw")[-1] == "stop 7"
+        for flag in ("--proof", "--proof-graph"):
+            assert "typed" in run(raw, flag, "--bits", "0", error=True)
+
+    query_sequence()
+
     program=(examples/"bits.no").read_text()
     assert run(program,"--bits","-")==["- [0/1, 1/1) need_bit 3"]
     assert run(program,"--bits","01")==["01 [0/1, 1/1) need_bit 3"]
@@ -127,7 +193,6 @@ go : allDifferent [A,B] -o wire A B -o flip C -o plan A B C
     assert run(program,"--bits","100")==["100 [3/6, 4/6) pick 21"]
     assert run(program,"--bit-depth","2")[-1]=="depth_exhausted"
     assert "binary prefix" in run(program,"--bits","012",error=True)
-    assert "one query" in run(program+"%query pick _","--bits","00",error=True)
     assert run("%query permissible 4","--bits","0",error=True)
     for n in range(1,18):
         src=f"%query all between 1 {n} _"
@@ -306,10 +371,15 @@ computed : choice X (hue_ind motive X methods) 1
         both = prefix + f"tiny : p {result}\n%query p _"
         witness = [f"%check tiny : (p {result})"]
         assert run(both) == [f"p {result}"]
-        row, = run(both, "--bit-depth", "1")
-        good, _, _, answer = bounded(row)
-        assert answer == f"p {result}"
-        bad, = {"0", "1"} - {good}
+        rows = run(both, "--bit-depth", "1")
+        partition(rows)
+        paths = {bounded(row)[3]: bounded(row)[0] for row in rows}
+        assert set(paths) == {f"p {result}", "unresolved"}
+        good, bad = paths[f"p {result}"], paths["unresolved"]
+        forced = "u : type\ng : u\n%synth permit : u\n"
+        filled = run(forced + both, "--bit-depth", "1")
+        assert f"p {result}" in filled
+        assert any(row.startswith(bad + " ") and row.endswith(" unresolved") for row in filled)
         assert run(both, "--bits", good, "--proof") == witness
         for mode in [(), ("--draw",), ("--draw", "--seed", "1"), ("--bit-depth", "1")]:
             assert run(both, *mode, "--proof") == witness
@@ -629,9 +699,37 @@ computed : choice X (hue_ind motive X methods) 1
         assert run(nested) == ["p 2", "unresolved"]
         assert run(nested, "--bits", "1")[0].endswith(" unresolved")
         assert "unresolved" in run(nested, "--draw-answers", error=True)
+    # An arbitrary result family can provide more proofs than the
+    # checked scalar projection. Keep successful siblings and the gap.
+    prefix = "start : type\ngo : start\n%synth pick : start\n"
+    magic = "magic : {0 t : type} -> t\n"
+    base = prefix + "p : nat -> type\none : p 1\n" + magic
+    evidence.write_text("pick = go\n%check magic {p 2} : p 2\n")
+    assert run(base + "%query p _", "--verify-proof", evidence)
+    request = base + "%query all p _"
+    for opts in ((), ("--bits", "-"), ("--bit-depth", "8")):
+        rows = run(request, *opts)
+        assert rows[-2:] == ["p 1", "unresolved"]
+    assert "coverage" in run(request, "--draw-answers", error=True)
+    for name in ("unresolved", "no_answer", "budget_exhausted"):
+        sig = prefix + f"{name} : type\nproof : {name}\n" + magic
+        for opts in ((), ("--bits", "-")):
+            assert run(sig + f"%query all {name}", *opts)[-2:] == [name, "unresolved"]
+    # A later failure rewinds the earlier choices. Each remaining
+    # derivation still has its own address and incomplete coverage.
+    later = ("start : type\ngo : start\nnext : start\n%synth pick : start\n"
+             "p : nat -> type\none : p 1\nthree : p 3\n"
+             "guarded : type -> type\npermit : guarded (p 2)\n"
+             "magic : {0 t : type} -> guarded t -> t\n"
+             "needed : start -> type\nallowed : needed next\n"
+             "%query all p _\n%query needed pick")
+    for opts in ((), ("--bit-depth", "8")):
+        rows = run(later, *opts)
+        assert rows[-1] == "unresolved" and rows.count("needed pick") == 2
+        assert rows.count("p 1") == rows.count("p 3") == 1
     # A suspended alternative belongs to its result family even through
     # aliases. A separate proof of the same answer cannot cover its mass.
-    for fill in ("", "%synth id : u -o u\n"):
+    for fill in ("", "start : type\ngo : start\n%synth chosen : start\n"):
         sig = ("u : type\n" + fill + "p : nat -> type\none : p 1\nt : type\n"
                "dead : lt 2 1 -> t\ns : type = t\nr : type = s\nb : (u -o u) -> r\n")
         closed = sig + "c : t -> p 2\n%query p 2"
@@ -640,7 +738,15 @@ computed : choice X (hue_ind motive X methods) 1
         for sibling in ("", "plain : t\n"):
             query = sig + sibling + "c : t -> p 2\n%query all p _"
             answers = run(query)
-            assert "p 1" in answers and ("p 2" in answers or "unresolved" in answers)
+            expected = ["%check one : p 1", "%check c (b (x => x)) : p 2"]
+            if sibling:
+                expected.append("%check c plain : p 2")
+            assert sorted(a for a in answers if a != "unresolved") == ["p 1"] + ["p 2"] * (len(expected) - 1)
+            def witness_graph(claim):
+                evidence.write_text(("chosen = go\n" if fill else "") + claim + "\n")
+                return run(query.replace("%query all", "%query"), "--compile-proof", evidence)
+            witnesses = [a.strip() for a in run(query, "--witness") if a.strip().startswith("%check ")]
+            assert sorted(map(witness_graph, witnesses)) == sorted(map(witness_graph, expected))
             paths = run(query, "--bit-depth", "12")
             if any(row.endswith(" unresolved") for row in paths):
                 message = run(query, "--draw-answers", error=True)
@@ -649,6 +755,21 @@ computed : choice X (hue_ind motive X methods) 1
                 selected, counts, _ = classes(query)
                 assert set(selected) == {"p 1", "p 2"}
                 assert counts["p 2"][0] >= 1 + bool(sibling)
+    # The result head can hide its family. A private named function
+    # parameter need not have a corresponding first-order premise node.
+    for fill in ("", "start : type\ngo : start\n%synth chosen : start\n"):
+        for domain, result in [("type = p 2", "s"),
+                               ("(0 n : nat) -> nat -> type = n i => p i", "s 9 2")]:
+            sig = (fill + "u : type\np : nat -> type\none : p 1\n" +
+                   f"s : {domain}\ntwo : (f : u -o u) -> {result}\n")
+            closed = sig + "%query p 2"
+            evidence.write_text("\n".join(run(closed, "--proof")) + "\n")
+            assert run(closed, "--verify-proof", evidence)
+            query = sig + "%query all p _"
+            answers = run(query)
+            assert "p 1" in answers and ("p 2" in answers or "unresolved" in answers)
+            paths = run(query, "--bit-depth", "8")
+            assert all(any(r == a or r.endswith(") " + a) for r in paths) for a in ("p 1", "p 2"))
     # A stuck case facing a rigid head must see a constructor. A named
     # alias gives another spelling, not another constructor position.
     colors = """%data color : type where
@@ -1737,7 +1858,9 @@ later : (0 x y : int) ->
     partial = run(nested, "--steps", "4096")
     assert "p 1" in partial and "p 3" in partial and partial[-1] == "budget_exhausted"
     assert Counter(run(nested)) == Counter(["p 1", "p 2", "p 1", "p 3"])
-    assert run(loop,"--bit-depth","1","--steps","1024")==["1 [0b0.1, 0b1) p 7"]
+    for src in (loop, loop.replace("%query", "%query all")):
+        assert run(src, "--bit-depth", "1", "--steps", "1024") == [
+            "1 [0b0.1, 0b1) p 7", "budget_exhausted"]
     assert run("%query nth _ [3,5,6] 5","--bits","011")[0].endswith("nth 2 [3, 5, 6] 5")
     typed = "p : nat -> type\na : p 10\nb : p 20\nc : p 30\n%query p _"
     assert run(typed,"--proof","--bits","011")==["%check b : (p 20)"]
@@ -2037,7 +2160,8 @@ hit : p y
             assert goal in run(src, "--witness")
             rows = run(src, "--bit-depth", "12")
             assert "budget_exhausted" not in rows
-            paths = [bounded(row)[0] for row in rows if ") " + fill.split()[0] + " = " in row]
+            marker = fill.split()[0] + " = " if fill else goal
+            paths = [bounded(row)[0] for row in rows if ") " + marker in row]
             actual = [run(src, "--range", "--bits", b, "--proof-graph") for b in paths]
             assert sorted(actual) == sorted(expected)
             assert run(src, "--draw", "--seed", "7", "--proof-graph") in expected
@@ -2070,8 +2194,10 @@ via : branch -> leaf -> alias h
         mixed = diamond.replace("base : token", "base : lt 1 2 -> token")
         for prefix, token in [(diamond, "base"), (mixed, "(base decide)")]:
             tokens = (token, "(lift (i => i))")
-            calls(family + prefix, "alias h", ["hit"] + [
-                f"via (expand {l}) (forward {r})" for l, r in itertools.product(tokens, repeat=2)])
+            terms = ["hit"] + [
+                f"via (expand {l}) (forward {r})" for l, r in itertools.product(tokens, repeat=2)]
+            calls(family + prefix, "alias h", terms)
+            calls(fixed + prefix, "alias h", terms, "")
         # A direct family can inherit a higher-order proof through
         # either arm of a shared premise. Each pair has its own graph.
         start = "start : type\ngo : start\n%synth chosen : start\n"
@@ -2084,8 +2210,61 @@ via : branch -> leaf -> alias h
         # suffices. Require a checked application under a binder.
         only = ("u : type\ntoken : type\nlift : (u -o u) -> token\n"
                 "win : type\njoin : lt 1 2 -> token -> win\n")
-        calls(start + only, "win", ["join decide (lift (i => i))"], "chosen = go")
-        assert run(only + "%query win") == ["win"]
+        for scenario in [only, only.replace("token : type", "token : u -> type\ny : u")
+                               .replace("-> token", "-> token y").replace("token -> win", "token y -> win")]:
+            terms = ["join decide (lift (i => i))"]
+            calls(start + scenario, "win", terms, "chosen = go")
+            calls(scenario, "win", terms, "")
+            src = scenario + "%query win"
+            for flags in [(), ("--weight", "lift=3")]:
+                bare = run(src, *flags, "--bit-depth", "6")
+                joint = run(start + src, *flags, "--bit-depth", "6")
+                assert sorted(bare) == sorted("\n".join(joint).replace("chosen = go\n", "").splitlines())
+
+        # A missing projection of a declared LF premise can yield.
+        # An untyped call of the wrong arity is still an error.
+        malformed = ("u : type\ny : u\ntoken : u -> type\nlift : (u -o u) -> token y\n"
+                     "%rule bad : token y y -> ask y\n%query ask y")
+        assert "undefined relation token/2" in run(malformed, "--bits", "-", error=True)
+
+        # A rigidly incompatible higher-order clause cannot charge a bit
+        # to the already forced direct fact.
+        one = "u : type\np : nat -> type\nok : p 1\nvia : (u -o u) -> p 2\n%query p 1"
+        assert run(one, "--bits", "-", "--proof") == ["%check ok : (p 1)"]
+        assert run(start + one, "--bits", "-", "--proof")[-1] == "%check ok : (p 1)"
+
+        # An independent named object is a premise. A genuinely
+        # erased argument can supply a constant even at a linear type.
+        obj = "u : type\nfallback : u\ntoken : type\n"
+        for grade in ("", "1 ", "0 "):
+            named = obj + f"lift : ({grade}r : u -o u) -> token\n"
+            terms = ["lift (v => v)"]
+            if grade == "0 ":
+                terms.append("lift (v => fallback)")
+            for pre, fill in [(start, "chosen = go"), ("", "")]:
+                src = pre + named
+                calls(src, "token", terms, fill)
+                calls(src + "win : type\njoin : lt 1 2 -> token -> win\n", "win",
+                      [f"join decide ({term})" for term in terms], fill)
+        calls(start + obj + "accept : (v : u) -> token\n", "token", ["accept fallback"], "chosen = go")
+        calls(start + obj + "accept : (v : lt 1 2) -> token\n", "token", ["accept decide"], "chosen = go")
+        # A later domain really uses r. Preserve its first-order pin.
+        dependent = start + obj + ("idfn : u -o u = v => v\np : (u -o u) -> type\nhit : p idfn\n"
+                           "lift : (r : u -o u) -> p r -> token\n")
+        calls(dependent, "token", ["lift idfn hit"], "chosen = go")
+        # An earlier implicit parameter may still occur in the result.
+        inferred = start + ("u : type\np : type -> type\n"
+                            "lift : {0 t : type}. (r : t -o t) -> p t\n")
+        calls(inferred, "p u", ["lift {u} (i => i)"], "chosen = go")
+
+        # Keep every owner, filtering only the ones whose actual
+        # conclusions clash with the query.
+        owners = ("u : type\np : nat -> type\nok : p 1\n"
+                  "via : (r : u -o u) -> p 2\nagain : (r : u -o u) -> p 3\n")
+        for pre, fill in [(start, "chosen = go"), ("", "")]:
+            assert run(pre + owners + "%query p 1", "--bits", "-", "--proof")[-1] == "%check ok : (p 1)"
+            calls(pre + owners, "p 2", ["via (i => i)"], fill)
+            calls(pre + owners, "p 3", ["again (i => i)"], fill)
 
         # An alias hides the producer's telescope behind a cycle.
         # Check a finite witness without exhausting the recursive rule.

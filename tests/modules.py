@@ -199,9 +199,11 @@ copied : list nat = common::empty""")
     assert run("%import rules\n%query rules::take _") == "unresolved\n"
     own = "%import rules\nlocal : nat -> type = rules::take\n%query local _"
     assert run(own) == "unresolved\n"
-    run(own, "--bits", "-", reject="higher-order")
+    assert not run(own, "--bits", "-", reject="unresolved")
     opened = "%import rules\n%open rules\n"
     assert run(opened + "%query all take _") == "rules::take 1\nrules::take 2\n"
+    paths = run(opened + "%query all take _", "--bit-depth", "6")
+    assert sorted(row.partition(") ")[2] for row in paths.splitlines()) == ["rules::take 1", "rules::take 2"]
     run(opened + "%query gate palette::ink _", reject="unknown LF name")
     assert run("%import rules\ntake : nat -> type\nlocal : take 9\n"
                "%query all take _") == "take 9\n"

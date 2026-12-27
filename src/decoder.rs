@@ -166,6 +166,9 @@ pub struct Decoder {
     pub(crate) census: bool,
     preferred: Option<usize>,
     pub(crate) combined: bool,
+    // Coverage is independent of a successful answer. In particular a
+    // checked proposition can itself be named no_answer or unresolved.
+    pub(crate) answered: bool,
     pub(crate) incomplete: bool,
     pub(crate) rejected: Option<String>,
     // Global steps outside this probe's current watchdog slice stay
@@ -210,6 +213,7 @@ impl Decoder {
             ordinary: matches!(walk.mode, Mode::Ordinary),
             census: matches!(walk.mode, Mode::Answers),
             preferred: None,
+            answered: false,
             incomplete: false,
             rejected: None,
             combined: false,
@@ -519,6 +523,7 @@ impl Luby {
 
 pub enum Export<'a> {
     Answers,
+    Witness,
     Text,
     Graph(&'a mut crate::lf_parse::QueryGraph),
 }
@@ -537,26 +542,42 @@ impl From<bool> for Export<'_> {
 /// modes produce transcripts, including failures at individual paths.
 pub fn walk<'a>(
     mode: &Walk,
-    program: &Program,
+    (program, objects): (&Program, &[crate::lf::Id]),
     q: &Query,
     p: &mut Pool,
-    budget: usize,
+    mut budget: usize,
     output: impl Into<Export<'a>>,
     kernel: &mut crate::lf::Kernel,
 ) -> Result<Option<String>, String> {
     let mut export = output.into();
-    let proof = !matches!(export, Export::Answers);
+    let presentation = match export {
+        Export::Witness => crate::cli::Output::Witness,
+        Export::Answers => crate::cli::Output::Normal,
+        _ => crate::cli::Output::Proof(crate::cli::ProofFormat::Text),
+    };
+    let proof = matches!(presentation, crate::cli::Output::Proof(_));
     let mut rejected = None;
     if proof && q.all {
         return Err("bit proof expects a single-answer query".to_string());
     }
     let typed = q.typed(kernel);
+    // The immutable query and its object prefix are shared by every
+    // draw. Classify once; scalar-only calls keep their exact cache.
+    let joint = if typed {
+        let route = crate::relational::paid(kernel, program, q, &mut budget)?;
+        route
+            .joint(q, matches!(mode.mode, Mode::Answers))?
+            .then_some(route)
+    } else {
+        None
+    };
     let mut census = if matches!(mode.mode, Mode::Answers) {
         if !typed {
             return Err("--draw-answers requires a typed scalar query".into());
         }
         let table = answers::Table::new(proof, mode.log);
-        if !mode.log && !mode.adaptive && !mode.mutate && mode.weights.is_empty() {
+        if joint.is_none() && !mode.log && !mode.adaptive && !mode.mutate && mode.weights.is_empty()
+        {
             let mark = p.mark();
             let direct = Some((&*kernel, budget));
             let plan = solver::census_plan(program, q, p, proof, direct);
@@ -606,22 +627,35 @@ pub fn walk<'a>(
     };
     let mut cache = solver::Cache::new(!mode.cold && !matches!(mode.mode, Mode::Address(_)));
     let mut steps = 0;
+    let bounded = !proof && matches!(mode.mode, Mode::Tree(_));
     let answer = scheduled(
         mode,
         p,
         budget,
-        q.all || census.is_some(),
+        q.all || census.is_some() || bounded,
         (proof && census.is_none()).then_some("%check "),
         |d, p, left| {
             let before = *left;
-            let output = if proof || census.is_some() {
-                solver::Output::Proof(kernel)
-            } else if typed {
-                solver::Output::Checked(kernel)
+            let result = if let Some(route) = joint {
+                crate::discovery::queries::probe(
+                    kernel,
+                    (program, objects, q),
+                    d,
+                    p,
+                    left,
+                    &presentation,
+                    route,
+                )
             } else {
-                solver::Output::Search(kernel)
+                let output = if proof || census.is_some() {
+                    solver::Output::Proof(kernel)
+                } else if typed {
+                    solver::Output::Checked(kernel)
+                } else {
+                    solver::Output::Search(kernel)
+                };
+                solver::probe(program, q, p, d, &mut cache, left, output)
             };
-            let result = solver::probe(program, q, p, d, &mut cache, left, output);
             steps += before - *left - d.reserve;
             let path = result?;
             if let Export::Graph(graph) = &mut export {
@@ -638,6 +672,12 @@ pub fn walk<'a>(
                 }
             }
             if let Some(reason) = d.rejected.take() {
+                d.answered = false;
+                // Failed readback leaves this interval undecided. Keep
+                // the successes from the rest of a bounded traversal.
+                if bounded {
+                    return Ok("unresolved\n".into());
+                }
                 if q.all || census.is_some() || matches!(mode.mode, Mode::Address(_)) {
                     return Err(reason);
                 }
@@ -744,7 +784,11 @@ fn scheduled(
                 }
                 return Err(d.report(p, &result).trim().to_string());
             }
-            Ok((d.report(p, &result), Completion::Reported))
+            let mut output = d.report(p, &result);
+            if all && d.incomplete && d.pending == 0 && d.answered {
+                output.push_str("unresolved\n");
+            }
+            Ok((output, Completion::Reported))
         }
         _ => {
             // For a finite census the seed belongs to the later permutation.
@@ -772,8 +816,12 @@ fn scheduled(
             let mut parked: Option<Parked> = None;
             let mut out = String::new();
             let mut shot = 0;
+            let mut incomplete = false;
             loop {
                 if frontier.empty() {
+                    if incomplete {
+                        out.push_str("unresolved\n");
+                    }
                     if out.is_empty() {
                         if !census {
                             out.push_str("no_answer\n");
@@ -850,7 +898,7 @@ fn scheduled(
                 if let Some(item) = &mut parked {
                     item.debt = item.debt.saturating_sub(spent);
                 }
-                let exhausted = answer == "budget_exhausted\n";
+                let exhausted = !d.answered && answer == "budget_exhausted\n";
                 let retry_prefix = if ordered && (exhausted || d.deferred) && parked.is_none() {
                     Some(d.bits[..supplied].to_vec())
                 } else {
@@ -928,8 +976,8 @@ fn scheduled(
                     remaining -= 1;
                 }
                 let proved = certificate.is_some_and(|h| answer.starts_with(h));
-                let report = !census && answer != "no_answer\n";
-                let done = proved || (report && !all && answer != "unresolved\n");
+                let report = !census && (d.answered || answer != "no_answer\n");
+                let done = proved || (report && !all && (d.answered || answer != "unresolved\n"));
 
                 // A locality decision uses proper, nonempty prefixes.
                 // Account for the current tape first: a zero-flip draw
@@ -966,8 +1014,17 @@ fn scheduled(
                 if proved {
                     return Ok((answer, Completion::Reported));
                 }
+                // An unavailable sibling can share an unsplit prefix with
+                // a checked answer. Finish the walk before reporting it.
+                incomplete |= all && d.incomplete && d.answered;
                 if report {
-                    out.push_str(&d.report(p, &answer));
+                    if ordered && d.incomplete && !d.answered {
+                        incomplete = true;
+                    } else if ordered {
+                        out.push_str(&answer);
+                    } else {
+                        out.push_str(&d.report(p, &answer));
+                    }
                     if done {
                         return Ok((out, Completion::Reported));
                     }

@@ -352,11 +352,13 @@ fn clause(
         pos += 1;
         let arg = match vis {
             Binder::Implicit => m.fresh(head, pos, scope),
-            Binder::Arrow => {
-                domains.push(dom);
-                TYPE // absent from the codomain of a nondependent arrow
+            Binder::Named(_) if !m.kernel().named_premise(dom, cursor.ty)? => {
+                return Err("unsupported explicit LF argument".into())
             }
-            Binder::Named(_) => return Err("unsupported explicit LF argument".into()),
+            Binder::Arrow | Binder::Named(_) => {
+                domains.push(dom);
+                TYPE // absent from the codomain of an independent premise
+            }
         };
         cursor.ty = m.kernel().subst(cursor.ty, arg)?;
     }
@@ -460,10 +462,6 @@ enum Probe {
 // Index the visible declaration prefix once per search, in source order.
 // These IDs belong to the checked signature, never a mutable trial.
 struct Heads<'a> {
-    // Separate first-order facts do not account for every projected
-    // arithmetic derivation. Offer decide only where LF owns the
-    // search or a checked replay establishes each exact overlap.
-    decisions: bool,
     // The query's first-order route already owns these direct facts.
     // They remain available as premises of higher-order derivations.
     projected_facts: HashSet<Id>,
@@ -948,7 +946,6 @@ fn drive<T>(
                             wanted,
                             next: 0,
                             decision: depth > 1
-                                && heads.decisions
                                 && m.kernel().comparison_head(family)
                                 && m.kernel().fixed_under(goal, 0),
                             probe: Probe::Fresh,
@@ -1097,13 +1094,12 @@ fn path_family<T>(
     m: &mut Matcher<'_>,
     source: Candidates<'_>,
     goal: Id,
-    projected_facts: Option<HashSet<Id>>,
+    projected_facts: HashSet<Id>,
     path: ApplicationPath<'_>,
     mut accept: impl FnMut(&mut Kernel, Id, Suggestion) -> Result<Option<T>, String>,
 ) -> Result<Option<T>, String> {
     let mut heads = Heads {
-        decisions: projected_facts.is_none(),
-        projected_facts: projected_facts.unwrap_or_default(),
+        projected_facts,
         uncertain: false,
         source,
         rest: source.objects.iter(),
@@ -1122,7 +1118,7 @@ fn path_family<T>(
     };
     let found =
         m.attempt(|m| resolve(m, &mut heads, goal, &mut pass, Some((d, pool)), &mut accept))?;
-    if found.is_none() && d.pending == 0 && (pass.unresolved || pass.truncated || heads.uncertain) {
+    if d.pending == 0 && (pass.unresolved || pass.truncated || heads.uncertain) {
         d.unresolved();
     }
     Ok(found)
@@ -1136,7 +1132,6 @@ fn solve_family<T>(
     mut accept: impl FnMut(&mut Kernel, Id, Suggestion) -> Result<Option<T>, String>,
 ) -> Result<Option<T>, String> {
     let mut heads = Heads {
-        decisions: true,
         projected_facts: HashSet::new(),
         uncertain: false,
         source,
@@ -1340,7 +1335,6 @@ pub(super) fn application(
     matching(k, |m| {
         m.attempt(|m| {
             let mut heads = Heads {
-                decisions: true,
                 projected_facts: HashSet::new(),
                 uncertain: false,
                 source,
@@ -1480,38 +1474,42 @@ pub enum Resolution {
     Incomplete,
 }
 
-// A missing or incomplete clause still cannot apply across a rigid
-// constructor clash. Use the checked declaration IDs on the original
-// spines. A per-clause realignment may change the caller's coordinates.
-fn excluded(k: &Kernel, program: &Program, q: &Query, args: &[Id], object: Id, family: Id) -> bool {
-    if q.plans().is_some() || !q.setup.is_empty() {
-        return false;
-    }
-    let mut ty = k.constant_type(object);
-    while let Pi(_, _, body, _) = k.node(ty) {
-        ty = body;
-    }
-    let mut clash = false;
-    for &slot in args.iter().rev() {
-        let App(head, field) = k.node(ty) else {
-            return false;
-        };
-        if let Term::Call(name, _) = &q.pattern()[slot] {
-            if let (Some(a), Some(b)) = (k.rigid_head(field), program.rigid_head(name)) {
-                clash |= a != b;
-            }
-        }
-        ty = head;
-    }
-    clash && ty == family
-}
-
 // Use first-order projection for families that have no higher-order
 // candidates. Explicit suspensions let its guards rule out blocked arms.
-#[derive(Default)]
-struct Route {
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Route {
     active: bool,
+    // A rigid candidate can be indexed by LF even when it has no
+    // projected suspension. Unknown heads and missing alignments
+    // remain incomplete even on a combined walk.
+    lf_only: bool,
     partial: bool,
+}
+
+impl Route {
+    fn partial_projection(self) -> bool {
+        self.partial || self.lf_only
+    }
+
+    // Keep a complete scalar census on the existing projection. An
+    // active LF route may supply proof terms at addresses where that
+    // projection suspends, but not an unrepresented answer key.
+    pub(crate) fn joint(self, q: &Query, census: bool) -> Result<bool, String> {
+        let can_resolve = (self.active || q.family_route.is_some()) && q.setup.is_empty();
+        if self.partial_projection() && (census || !can_resolve) {
+            return Err("unresolved LF query coverage in decoded search".into());
+        }
+        Ok(can_resolve && (!census || q.family_route.is_some()))
+    }
+}
+
+pub(crate) fn paid(
+    k: &mut Kernel,
+    program: &Program,
+    q: &Query,
+    left: &mut usize,
+) -> Result<Route, String> {
+    route(k, program, q, left, true)
 }
 
 fn route(
@@ -1576,7 +1574,7 @@ fn route(
                     Role::Reduced if k.spelling(id).is_some_and(|s| projected.contains(s)) => {
                         continue
                     }
-                    Role::Higher | Role::Reduced => route.active = true,
+                    Role::Higher | Role::Reduced => (),
                     Role::Direct => continue,
                     Role::Unknown if program.excludes_open_result(name, id) => continue,
                     Role::Unknown => {
@@ -1587,35 +1585,47 @@ fn route(
                 // A direct query can try this family immediately. Only
                 // a partial search or a decoder needs coverage of every arm.
                 if !coverage {
+                    route.active = true;
                     break 'families;
                 }
-                // Even excluded arms need a projected family to dispatch.
-                if canonical != name || (pending.is_none() && clauses.peek().is_none()) {
+                if program.excludes(k, q, args, id, family)? {
+                    continue;
+                }
+                route.active = true;
+                if canonical != name {
                     route.partial = true;
                     break;
                 }
-                if excluded(k, program, q, args, id, family) {
+                if route.lf_only || (pending.is_none() && clauses.peek().is_none()) {
+                    route.lf_only = true;
+                    // Keep inspecting declarations. A later unknown head can
+                    // still escape both this projection and the LF index.
                     continue;
                 }
-                let owner = k.spelling(id);
+                let owner = k.spelling(id).map(str::to_owned);
+                let owner = owner.as_deref();
                 let seen = pending.get_or_insert_with(HashSet::new);
-                if !seen.contains(&owner)
-                    && !clauses.by_ref().any(|c| {
+                if !seen.contains(&owner) {
+                    for c in clauses.by_ref() {
+                        k.charge(1 + c.head.len() + c.body.len());
+                        k.check_budget()?;
                         if !c
                             .head
                             .iter()
                             .chain(&c.body)
                             .any(|&i| matches!(c.nodes[i], Term::Pending))
                         {
-                            return false;
+                            continue;
                         }
                         let candidate = c.constructor.as_deref();
                         seen.insert(candidate);
-                        candidate == owner
-                    })
-                {
-                    route.partial = true;
-                    break;
+                        if candidate == owner {
+                            break;
+                        }
+                    }
+                    if !seen.contains(&owner) {
+                        route.lf_only = true;
+                    }
                 }
             }
             if route.active && route.partial {
@@ -1632,7 +1642,7 @@ pub fn needs_resolution(
     q: &Query,
     left: &mut usize,
 ) -> Result<bool, String> {
-    Ok(route(k, program, q, left, true)?.partial)
+    Ok(route(k, program, q, left, true)?.partial_projection())
 }
 
 pub enum Output<'a> {
@@ -1656,14 +1666,17 @@ pub fn answer(
 // implicit arguments determine the same witness as LF resolution.
 // A suspended clause, a partial projection or a higher-order index
 // cannot establish that overlap.
-fn projected_facts(
-    k: &mut Kernel,
-    program: &Program,
-    q: &Query,
-    name: &str,
-    arity: usize,
-) -> Result<HashSet<Id>, String> {
+fn projected_facts(k: &mut Kernel, program: &Program, q: &Query) -> Result<HashSet<Id>, String> {
     let mut facts = HashSet::new();
+    // Use the same root partition in a paid draw and in overlap replay.
+    // Inherited routes already offer these facts on the LF side.
+    if q.family_route.is_some() {
+        return Ok(facts);
+    }
+    let Term::Call(name, args) = &q.pattern()[q.root] else {
+        return Ok(facts);
+    };
+    let (name, arity) = program.canonical(name, args.len());
     let family = k.lookup(name)?;
     let plans = q.plans();
     for c in &program.clauses {
@@ -1704,6 +1717,7 @@ fn projected_facts(
 // the LF draw. A failed or uncertain replay preserves the projection.
 pub(super) fn distinct_projection(
     k: &mut Kernel,
+    program: &Program,
     query: &Query,
     source: Candidates<'_>,
     text: String,
@@ -1725,11 +1739,12 @@ pub(super) fn distinct_projection(
         };
         let replay = matching(k, |m| {
             let goal = pattern_goal(m, query, query.root, TYPE, &mut HashMap::new(), limit)?;
+            let facts = projected_facts(m.kernel(), program, query)?;
             path_family(
                 m,
                 source,
                 goal,
-                None,
+                facts,
                 ApplicationPath::Replay(wanted),
                 |k, conclusion, term| {
                     let Some(claim) = claim_text(k, conclusion, query, &mut false, limit)? else {
@@ -1751,7 +1766,7 @@ pub(crate) fn answer_with(
     q: &Query,
     mut output: Output<'_>,
     left: &mut usize,
-    mut draw: Option<(&mut Decoder, &mut Pool)>,
+    draw: Option<(&mut Decoder, &mut Pool, Option<Route>)>,
 ) -> Result<Resolution, String> {
     let proof = matches!(output, Output::Proof(_));
     let witness = matches!(output, Output::Witness);
@@ -1761,7 +1776,19 @@ pub(crate) fn answer_with(
     // A paid draw selects one witness. Its caller owns enumeration.
     // Computed inputs still need their first-order setup constraints.
     let skip = (q.all && draw.is_none()) || !q.setup.is_empty();
-    let route = route(k, program, q, left, skip)?;
+    let (route, mut draw) = match draw {
+        Some((d, p, prepared)) => {
+            let route = match prepared {
+                Some(route) => route,
+                None => paid(k, program, q, left)?,
+            };
+            if d.census && route.partial_projection() {
+                return Err("incomplete query coverage in answer enumeration".into());
+            }
+            (route, Some((d, p)))
+        }
+        None => (route(k, program, q, left, skip)?, None),
+    };
     if *left == 0 {
         return if proof && draw.is_none() {
             Err("certificate search budget exhausted".into())
@@ -1769,36 +1796,44 @@ pub(crate) fn answer_with(
             Ok(Resolution::Answer("budget_exhausted\n".into()))
         };
     }
-    if !route.active && !route.partial && q.closed_route.is_none() {
+    if !route.active && !route.partial && q.family_route.is_none() {
         return Ok(Resolution::FirstOrder);
     }
     let mut hidden = false;
     let mut rejected = None;
-    let closed = q.closed_route;
-    let mut incomplete = (!route.active && closed.is_none()) || skip;
+    let inherited = q.family_route;
+    let mut incomplete = (!route.active && inherited.is_none()) || skip;
     let (name, arity) = program.canonical(name, args.len());
     let projected = || {
-        if let Some(a) = closed {
-            return a == crate::frontend::ProofRoute::Mixed;
+        if let Some(a) = inherited {
+            return a != crate::frontend::ProofRoute::Lf;
         }
         program
             .clauses
             .iter()
             .any(|c| program.admits(name, arity, c))
     };
-    let mut shared = false;
     if let Some((d, pool)) = &mut draw {
+        // The proof selected below cannot discharge an unrepresented sibling.
+        if route.partial {
+            d.unresolved();
+        }
         // A projected clause can compute an answer that the LF matcher
         // cannot construct. Keep both searches on the same frontier.
         if incomplete {
-            return Ok(Resolution::Incomplete);
+            // When setup must run first, every suspended projected owner
+            // still has its actual guards and can fail on a rigid mismatch.
+            return Ok(if route.partial_projection() {
+                Resolution::Incomplete
+            } else {
+                Resolution::FirstOrder
+            });
         }
         if projected() {
             d.split_at(k, *left, 2);
             match d.uniform(2, pool) {
-                Some(0) => shared = closed.is_none(),
-                Some(_) if closed.is_some() => return Ok(Resolution::ProjectedProof),
-                Some(_) => return Ok(Resolution::FirstOrder),
+                Some(0) => (),
+                Some(_) => return Ok(Resolution::ProjectedProof),
                 None => return Ok(Resolution::Answer(String::new())),
             }
         }
@@ -1872,11 +1907,7 @@ pub(crate) fn answer_with(
                 };
                 match &mut draw {
                     Some((d, pool)) => {
-                        let facts = if shared {
-                            Some(projected_facts(m.kernel(), program, q, name, arity)?)
-                        } else {
-                            None
-                        };
+                        let facts = projected_facts(m.kernel(), program, q)?;
                         path_family(
                             m,
                             source,
@@ -1892,7 +1923,7 @@ pub(crate) fn answer_with(
             Ok(candidate.unwrap_or_default())
         })?
     };
-    incomplete |= route.partial;
+    incomplete |= route.partial_projection();
     if let Some((d, _)) = draw {
         if result.is_empty() && (hidden || incomplete) {
             d.unresolved();
@@ -1923,12 +1954,37 @@ pub(crate) fn answer_with(
     Ok(if !result.is_empty() {
         Resolution::Answer(result)
     } else if hidden
-        || incomplete && (route.partial || !skip && needs_resolution(k, program, q, left)?)
+        || incomplete
+            && (route.partial_projection() || !skip && needs_resolution(k, program, q, left)?)
     {
         Resolution::Incomplete
     } else {
         Resolution::FirstOrder
     })
+}
+
+#[test]
+fn independent_fields_respect_later_binder_depth() -> Result<(), String> {
+    let mut k = Kernel::new(100_000);
+    let mut parser = crate::discovery::parser(
+        "u : type\n\
+        token : type\n\
+        p : (u -o u) -> type\n\
+        used : (r : u -o u) -> p r\n\
+        field : (r : u -o u) -> p r -> token\n\
+        later : (r : u -o u) -> u -> p r\n\
+        outer : (r : u -o u) -> ((s : u -o u) -> p r) -> token\n\
+        shadow : (r : u -o u) -> ((r : u -o u) -> p r) -> token",
+    )?;
+    parser.run(&mut k, false)?;
+    for label in ["used", "field", "later", "outer", "shadow"] {
+        let ty = k.constant_type(k.lookup(label)?);
+        let Pi(_, dom, body, Binder::Named(_)) = k.node(ty) else {
+            panic!("expected explicit parameter of {label}");
+        };
+        assert_eq!(k.named_premise(dom, body)?, label == "shadow", "{label}");
+    }
+    Ok(())
 }
 
 #[test]
@@ -1966,7 +2022,7 @@ fn projected_coverage_tracks_owners_across_buckets_and_retries() -> Result<(), S
         ok : p 1\n\
         unrelated : (nat -o nat) -> q 0\n\
         late : (nat -o nat) -> p 2\n\
-        %query all p 1",
+        %query all p _",
     )?;
     parser.run(&mut k, false)?;
     let mut program = parser.into_program().0;

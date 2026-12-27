@@ -2066,7 +2066,15 @@ with tempfile.TemporaryDirectory() as d:
 assert run(twice + "%query eval input (lit 38)") == ["no_answer"]
 assert run(twice + "%query all eval input _") == ["unresolved"]
 assert run(query, flags=("--steps", "80")) == ["budget_exhausted"]
-run(query, "higher-order LF resolution", flags=("--bits", "-"))
+def decoded_proof(src):
+    # A bounded walk can reach the higher-order arm without a preceding
+    # binding. Check the selected proof independently at its source.
+    with tempfile.TemporaryDirectory() as d:
+        path = Path(d) / "answer"
+        path.write_text("\n".join(run(src, flags=("--proof", "--bit-depth", "6"))) + "\n")
+        assert run(src, flags=("--verify-proof", path)) == ["verified 1 LF obligation"]
+
+decoded_proof(query)
 
 # A recursive alternative must not starve a later base rule. A failed
 # attempt must leave the same goal available in a fresh query.
@@ -2106,7 +2114,7 @@ assert run(pinned) == ["p lit"]
 assert run(pinned, flags=("--bits", "-")) == ["- [0/1, 1/1) p lit"]
 assert run(mixed + "%query all p other") == ["no_answer"]
 assert run(mixed + "%query all p id") == ["unresolved"]
-run(mixed + "%query p id", "higher-order LF resolution", flags=("--bits", "-"))
+decoded_proof(mixed + "%query p id")
 # A fact with a repeated parameter can clash only after its first
 # occurrence has been matched. Aliases agree by conversion, open
 # results remain searchable and a rejected sibling leaves no bindings.
@@ -2218,8 +2226,20 @@ for alias in [
 miss = "bad : (tm -o tm) -> p b\n"
 assert run(family + miss + "%query p a") == ["no_answer"]
 assert run(family + miss + "%query p a", flags=("--witness",)) == ["no_answer"]
-unsupported = "bad : (0 x : tm) -> (tm -o tm) -> p b\n"
-assert run(family + unsupported + "%query p a") == ["unresolved"]
+# A named independent operand now permits the same rigid exclusion.
+independent = family + "bad : (0 x : tm) -> (tm -o tm) -> p b\n"
+assert run(independent + "%query p a") == ["no_answer"]
+claim, = run(independent + "%query p b", flags=("--proof",))
+assert run(independent + claim)[-1] == "ok %check"
+# The next domain really uses x. A checked application exists even
+# when the search cannot determine this type parameter.
+dependent = family + "bad : (0 x : type) -> (x -o x) -> p b\n"
+assert run(dependent + "%check bad tm (i => i) : p b")[-1] == "ok %check"
+answer = run(dependent + "%query p b")
+if answer != ["unresolved"]:
+    assert answer == ["p b"]
+    claim, = run(dependent + "%query p b", flags=("--proof",))
+    assert run(dependent + claim)[-1] == "ok %check"
 for fact in ("", "other : p b"):
     sig = family + miss + fact + "\nmagic : {0 t : type} -> t\n"
     request = sig + "%query p a"

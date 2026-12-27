@@ -1447,10 +1447,30 @@ It checks pending alternatives for rigid mismatches and charges these
 inspections to the same budget. If another rule might
 apply, it gets its turn before search tries a deeper proof.
 
-In a query-only file, `%query all` uses the first-order projection.
-It can report `unresolved` when a higher-order rule remains possible.
-On a path with synthesis, a typed query can use LF resolution even
-under `%query all`. Each successful path supplies one derivation.
+Even without `%synth`, an address can select either LF resolution or
+first-order search. Ordinary `%query all` also explores both routes
+when a direct predicate with unknown arguments needs LF resolution
+through a premise. For example, the second rule here needs a function.
+
+```no
+u : type
+token : type
+lift : (u -o u) -> token
+p : nat -> type
+one : p 1
+two : token -> p 2
+%query all p _
+```
+
+Run `no --witness` on this file to see both `one` and
+`two (lift (i => i))`. For a single proof of the second answer,
+replace the last line with `%query p 2` and use `--proof`.
+
+A trailing `unresolved` means some alternatives remain open, even
+when the run printed checked answers. Other ordinary query-only
+enumerations can still use just the first-order projection.
+`--draw-answers` requires complete coverage even when a missing
+proof could yield a value already found.
 
 A transparent predicate can need a concrete input before it reduces.
 For example, with `test : (a -> a) -> type = f => p (f x)` and a
@@ -1464,6 +1484,13 @@ For example, if `lift : (u -o u) -> token` and
 `join decide (lift (i => i))`. Search follows checked premise calls
 from the queries, including through aliases and shared subgoals.
 It visits each reachable family once when finding these dependencies.
+
+Naming an independent argument can still leave a proof to find.
+For example, `lift : (r : u -o u) -> token` admits the same identity
+argument. The declared quantity still governs usage. Search checks
+that no later argument type or result mentions this particular binder,
+even inside another binder. Implicit arguments still use inference.
+Numeric and list inputs keep their existing first-order choices.
 
 These routes apply to fully supplied LF calls without delayed argument
 alignment or arithmetic setup. When the written predicate also has
