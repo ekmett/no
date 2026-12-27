@@ -1375,11 +1375,19 @@ selected body of `pick` agrees with `x`. The terms `mx px` and
 `mx ticket` keep separate positions. The flat pattern rule checks
 the concrete result, including repeated captures.
 
-The planner indexes arguments by exact type and also consults the
-family of a type that can refer to a selected binding. It charges
-for building that index, inspecting candidate pairs and checking
-the retained applications. Only unused work from the existing scans
-and [successful pattern checks](LFSequenceRowsSound.lean) is available.
+Bindings, ground queries and open queries share a single argument
+index. The planner builds it on demand and pays for visits to visible
+candidates. For an exact domain it looks up that type and also checks
+arguments whose types might change under earlier bindings. For a
+domain that can itself change it checks the entire family. The
+[lookup proofs](LFSequenceOptions.lean) show that every accepted
+named argument to a single closed arrow occurs in the indexed
+selection. Merging the visible lists in declaration order preserves
+separate positions for names that resolve alike. Registration still
+checks each chosen application against the original signature.
+
+Optional additions use the budget left by the required scans and
+[successful pattern checks](LFSequenceRowsSound.lean).
 The application pass appends all its rows together or keeps the prior
 table intact if the work or dimensions exceed the public limits.
 `Applications.preserves` shows that appending alternatives keeps

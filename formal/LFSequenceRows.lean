@@ -241,41 +241,131 @@ def weight : Raw → Nat
 
 def price (t : Raw) : Nat := let n := weight t; n * (n+1)
 
--- Allow optional conversions only when the original head and
--- argument scans still fit. Reserve those scans first and account
--- separately for reverse matches and nonliteral domains.
-def reserve (rows : Array Entry) (start : Nat) (goals : List Site) (fuel : Nat) :
-    Option (Bool × Nat) := do
-  let mut rem := fuel
+namespace Applications
+
+-- Exact type matches and potential aliases. A mismatch can request a
+-- conversion only through one of the live earlier declaration slots.
+def variableIn (start count : Nat) : Raw → Bool
+  | .atom i => decide (start+3 ≤ i ∧ i < start+3+count)
+  | .app a b | .pi _ a b => variableIn start count a || variableIn start count b
+  | _ => false
+
+def keyable : Raw → Bool
+  | .atom _ | .nat => true
+  | .app f (.atom _) | .app f (.num _) => keyable f
+  | .pi _ a b => keyable a && keyable b
+  | _ => false
+
+def family : Raw → Nat
+  | .atom i => i+1
+  | .app f _ => family f
+  | _ => 0
+
+-- A family declaration by itself is not a source of applications.
+def consumesNat : Raw → Bool
+  | .pi _ .nat b => (Eliminators.telescope b).2 != .universe
+  | .pi _ _ b => consumesNat b
+  | _ => false
+
+structure Index where
+  natural : Bool := false
+  fixed : Std.HashMap Raw (List Nat) := {}
+  varying : Std.HashMap Nat (List Nat) := {}
+  all : Std.HashMap Nat (List Nat) := {}
+
+abbrev Work := StateT Nat Option
+
+def pay (n : Nat) : Work Unit := do
+  let fuel ← get
+  guard (n ≤ fuel)
+  set (fuel-n)
+
+def index (ds : Array Entry) (start count : Nat) : Work Index := do
+  let mut m : Index := {}
+  for j in [:ds.size] do
+    let i := ds.size-1-j
+    let some d := ds[i]? | failure
+    pay (1 + 4*weight d.ty)
+    if !m.natural && consumesNat d.ty then m := {m with natural := true}
+    unless keyable d.ty do continue
+    let k := family d.ty
+    let push := fun is : Option (List Nat) => some ((i+3)::is.getD [])
+    m := {m with all := m.all.alter k push}
+    if variableIn start count d.ty then
+      m := {m with varying := m.varying.alter k push}
+    else
+      m := {m with fixed := m.fixed.alter d.ty push}
+  return m
+
+-- Borrow the buckets and charge each pair before visiting the next one.
+-- Keep every original ID even when two terms share an exact type.
+def options (m : Index) (start count : Nat) (dom : Raw) : List (List Nat) :=
+  let k := family dom
+  if variableIn start count dom then [m.all.getD k []]
+  else [m.fixed.getD dom [], m.varying.getD k []]
+
+-- Rigid and varying buckets are disjoint and individually ordered.
+-- Merge their visible prefixes to recover declaration order exactly.
+def arguments (m : Index) (start count stop : Nat) (dom : Raw) : List Nat :=
+  (options m start count dom).foldr (fun ids rest =>
+    (ids.takeWhile (· < stop+3)).merge rest) []
+
+end Applications
+
+-- A closed arrow with a matching result can offer a named operand.
+-- More general spines check each substitution below.
+private def unary (ds : Array Entry) (start : Nat) (g : Site) (dom cod : Raw) : Bool :=
+  terminal g.ty && terminal cod && (matchType start g.stop g.ty cod).isSome &&
+    Schema.object ds g.stop dom && Schema.object ds g.stop cod
+
+-- Build the shared index on the first eligible call. A later
+-- optional expansion cannot consume a mandatory row's allowance.
+private def catalog (rows : Array Entry) (start count : Nat) (cached : Option Applications.Index) :
+    Applications.Work Applications.Index :=
+  match cached with
+  | some m => pure m
+  | none => Applications.index rows start count
+
+-- Charge only visible operands in the relevant type buckets. Always
+-- fund forward matches before deciding whether to allow conversions.
+def reserve (rows : Array Entry) (start count : Nat) (goals : List Site) (pins : Schema.Pins) :
+    Applications.Work (Option Applications.Index × Bool) := do
+  let mut idx := none
   let mut extra := 0
-  for g in goals do
+  for g in goals, pos in [:goals.length] do
     if let some q := g.pattern then guard (q.arity ≤ weight q.goal)
     let stop := g.stop
     let cost := price g.ty
-    guard (cost ≤ rem)
-    rem := rem - cost
+    Applications.pay cost
+    if let some j := pins[pos]?.join then
+      let some a := Schema.prior rows stop j | failure
+      Applications.pay (weight a)
+      continue
     for i in [:stop] do
-      let ty := (← rows[i]?).ty
+      let some d := rows[i]? | failure
+      let ty := d.ty
       let cost := cost + weight ty
-      guard (cost ≤ rem)
-      rem := rem - cost
+      Applications.pay cost
       if let some q := g.pattern then
-        -- Each captured subtree comes from the corresponding position
-        -- in this declaration. Unrelated heads pay only the scan cost.
         if sameHead q.goal ty then
           let n := weight q.goal + weight ty
-          let fillCost := n*(n+1)
-          guard (fillCost ≤ rem)
-          rem := rem - fillCost
+          Applications.pay (n*(n+1))
       else if let .pi _ a b := ty then
-        if terminal g.ty && terminal b && (matchType start stop g.ty b).isSome then
-          if forwardOnly start g.ty b then
-            guard (cost * stop ≤ rem)
-            rem := rem - cost * stop
-          else
-            extra := extra + cost * stop
-          extra := extra + price a * stop
-  return if extra ≤ rem then (true,rem-extra) else (false,rem)
+        unless unary rows start g a b do continue
+        let m ← catalog rows start count idx
+        idx := some m
+        let direct := forwardOnly start g.ty b
+        -- Visiting a reverse match costs one now. Only its remaining
+        -- work can be deferred until the expanded table is affordable.
+        let additional := price a + if direct then 0 else cost-1
+        for bucket in Applications.options m start count a do
+          for j in bucket do
+            if j ≥ stop+3 || (!direct && extra > (← get)) then break
+            Applications.pay (if direct then cost else 1)
+            extra := extra + additional
+  let expanded := decide (extra ≤ (← get))
+  if expanded then Applications.pay extra
+  return (idx,expanded)
 
 structure Batch where
   direct : Nat := 0
@@ -312,8 +402,8 @@ private def Batch.conditional (b : Batch) (rows : Array Entry) (start count : Na
   unless keys.literals.isEmpty do return b
   return {b with current := {c with captures := some keys}::b.current, aliases := b.aliases+1}
 
-def propose (rows : Array Entry) (start count : Nat) (goals : List Site) (expanded : Bool)
-    (pins : Schema.Pins) :
+def propose (rows : Array Entry) (start count : Nat) (idx : Option Applications.Index)
+    (goals : List Site) (expanded : Bool) (pins : Schema.Pins) :
     Option (List Row) := do
   let mut acc := ({} : Batch)
   for g in goals, i in [:goals.length] do
@@ -334,14 +424,13 @@ def propose (rows : Array Entry) (start count : Nat) (goals : List Site) (expand
           continue
         acc ← acc.add (g.candidate rows start count head)
         if let .pi _ a b := ty then
-          if terminal g.ty then
-            if terminal b && (expanded || forwardOnly start g.ty b) &&
-                (matchType start stop g.ty b).isSome then
-              for j in [:stop] do
-                if !expanded && (← rows[j]?).ty != a then continue
-                acc ← acc.add (g.candidate rows start count (.app head (.atom (j+3))))
-          else
+          if !terminal g.ty then
             acc ← acc.add (g.candidate rows start count (.lam (.app head (.var 0))))
+          else if unary rows start g a b && (expanded || forwardOnly start g.ty b) then
+            let some idx := idx | failure
+            for j in Applications.arguments idx start count stop a do
+              if !expanded && Schema.prior rows stop j != some a then continue
+              acc ← acc.add (g.candidate rows start count (.app head (.atom j)))
     -- A later application step can supply a currently empty site.
     acc := {acc with current := [], earlier := acc.current.reverse :: acc.earlier}
   return acc.earlier.reverse
@@ -475,67 +564,6 @@ def place (frame start : Nat) (expanded : Bool) (all : List Row) : Option (Layou
 
 namespace Applications
 
--- Exact type matches and potential aliases. A mismatch can request a
--- conversion only through one of the live earlier declaration slots.
-private def variableIn (start count : Nat) : Raw → Bool
-  | .atom i => decide (start+3 ≤ i ∧ i < start+3+count)
-  | .app a b | .pi _ a b => variableIn start count a || variableIn start count b
-  | _ => false
-
-def keyable : Raw → Bool
-  | .atom _ | .nat => true
-  | .app f (.atom _) | .app f (.num _) => keyable f
-  | .pi _ a b => keyable a && keyable b
-  | _ => false
-
-private def family : Raw → Nat
-  | .atom i => i+1
-  | .app f _ => family f
-  | _ => 0
-
--- A family declaration by itself is not a source of applications.
-private def consumesNat : Raw → Bool
-  | .pi _ .nat b => (Eliminators.telescope b).2 != .universe
-  | .pi _ _ b => consumesNat b
-  | _ => false
-
-structure Index where
-  natural : Bool := false
-  fixed : Std.HashMap Raw (List Nat) := {}
-  varying : Std.HashMap Nat (List Nat) := {}
-  all : Std.HashMap Nat (List Nat) := {}
-
-abbrev Work := StateT Nat Option
-
-def pay (n : Nat) : Work Unit := do
-  let fuel ← get
-  guard (n ≤ fuel)
-  set (fuel-n)
-
-def index (ds : Array Entry) (start count : Nat) : Work Index := do
-  let mut m : Index := {}
-  for j in [:ds.size] do
-    let i := ds.size-1-j
-    let some d := ds[i]? | failure
-    pay (1 + 4*weight d.ty)
-    if !m.natural && consumesNat d.ty then m := {m with natural := true}
-    unless keyable d.ty do continue
-    let k := family d.ty
-    let push := fun is : Option (List Nat) => some ((i+3)::is.getD [])
-    m := {m with all := m.all.alter k push}
-    if variableIn start count d.ty then
-      m := {m with varying := m.varying.alter k push}
-    else
-      m := {m with fixed := m.fixed.alter d.ty push}
-  return m
-
--- Borrow the buckets and charge each pair before visiting the next one.
--- Keep every original ID even when two terms share an exact type.
-def options (m : Index) (start count : Nat) (dom : Raw) : List (List Nat) :=
-  let k := family dom
-  if variableIn start count dom then [m.all.getD k []]
-  else [m.fixed.getD dom [], m.varying.getD k []]
-
 -- Build each concrete goal and its capture obligations once per
 -- head. Both spellings of a repeated capture keep their own key.
 private def extra (ds : Array Entry) (start count : Nat) (m : Index)
@@ -572,12 +600,11 @@ def append : List Row → List Row → List Row
   | [],_ => []
   | r::rs,xs => (r ++ xs.head?.getD []) :: append rs xs.tail
 
-private def rows (ds : Array Entry) (start count : Nat) (sites : List Site)
-    (old : List Row) : Work (Index × Option (List Row)) := do
+private def rows (ds : Array Entry) (start count : Nat) (m : Index) (sites : List Site)
+    (old : List Row) : Work (Option (List Row)) := do
   pay (sites.length + old.length)
   let used := old.foldl (fun n row => n + row.length) 0
   guard (used < 4095)
-  let m ← index ds start count
   let mut room := 4095 - used
   let mut out := []
   for g in sites do
@@ -587,8 +614,8 @@ private def rows (ds : Array Entry) (start count : Nat) (sites : List Site)
       let more ← extra ds start count m g q room
       room := room - more.length
       out := more::out
-  if room = 4095 - used then return (m,none)
-  return (m,some (append old out.reverse))
+  if room = 4095 - used then return none
+  return some (append old out.reverse)
 
 -- Each frame owns a checked prefix, its instantiated residual type and
 -- the cost of replaying its argument steps. Never rebuild the prefix
@@ -1284,9 +1311,10 @@ private inductive Stage where
 -- Preserve the already covered sites first. Empty sites share the
 -- next allowance before any optional products can spend it.
 private def augment (frame : Nat) (ds : Array Entry) (start count : Nat)
-    (sites : List Site) (pins : Schema.Pins) (old : List Row) (fuel : Nat)
-    (previous : Option (Layout start)) : Option (Layout start) := do
-  let ((idx,first),left) ← (Applications.rows ds start count sites old).run fuel
+    (cached : Option Applications.Index) (sites : List Site) (pins : Schema.Pins) (old : List Row)
+    (fuel : Nat) (previous : Option (Layout start)) : Option (Layout start) := do
+  let (idx,fuel) ← (catalog ds start count cached).run fuel
+  let (first,left) ← (Applications.rows ds start count idx sites old).run fuel
   let prior := (first.bind (wide frame start)) <|> previous
   let seed := (prior.map Layout.rows).getD (first.getD old)
   let some ((indexed,todo),rem) := (Applications.deeper ds start count idx sites pins seed).run left
@@ -1363,8 +1391,8 @@ def compile (s : Schedule) (frame : Nat) : Option (Problem s) := do
       (validate ds start (remaining s (start+count)) (left-cells) (Array.replicate cells none)).attach
     let goals ← (List.range (count+s.queries.length)).mapM
       (siteAt ds s.queries.toArray start count)
-    let (expanded,available) ← reserve ds start goals rem
-    let all ← propose ds start count goals expanded pins
+    let ((idx,expanded),available) ← (reserve ds start count goals pins).run rem
+    let all ← propose ds start count idx goals expanded pins
     -- Protect the existing alternatives and their validation grants.
     -- A formerly empty open row can use the application pass directly.
     let previous := place frame start expanded all
@@ -1373,7 +1401,7 @@ def compile (s : Schedule) (frame : Nat) : Option (Problem s) := do
     let grant := available / tests.length
     let ⟨left,validated⟩ ←
       (replay ds s.queries.toArray start count grant tests available).attach
-    let ⟨tier,rs,p,ok⟩ ← augment frame ds start count goals pins rs left previous <|> previous
+    let ⟨tier,rs,p,ok⟩ ← augment frame ds start count idx goals pins rs left previous <|> previous
     if h : rs.length = count + s.queries.length then
       if c : Numerals.fused s start rs ∧ pins.size ≤ count ∧ pinned pins rs then
         have ⟨registered,observed⟩ := (Numerals.fused_iff s start rs).mp c.1

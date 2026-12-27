@@ -477,6 +477,32 @@ with tempfile.TemporaryDirectory() as tmp:
                 full.write_text(row)
                 run(lean, "--link-spine", source, plan, full, dag, reject=row != own)
 
+    # Many declarations, but only one possible input per arrow.
+    # Check all heads across bindings, ground queries and an open query.
+    plan_for("a : type\nx : a\nb : type\nunused : type\np : a -> type\ninput : b\n" +
+             "".join(f"noise{i} : unused\n" for i in range(512)) +
+             "".join(f"arrow{i} : b -> p x\n" for i in range(32)) +
+             "".join(f"%synth goal{i} : p x\n" for i in range(16)) +
+             "%query p x\n" * 16 + "%query p X\n")
+    graph, row = selected_graph(
+        "".join(f"goal{i} = arrow{i} input\n" for i in range(16)) +
+        "".join(f"%check (arrow{i} input) : (p x)\n" for i in range(16, 32)) +
+        "%check (arrow0 input) : (p x)\n")
+    readback(row, relative=True, expected_graph=graph)
+
+    # A name whose type depends on n sits between two exact matches.
+    # Only the query can also use the trailing declaration.
+    plan_for("a : type\nx : a\np : a -> type\npx : p x\ngoal : type\nsend : p x -o goal\n"
+             "%synth n : a\n%synth earlier : p n\n%synth same : p x\n"
+             "%synth step : goal\nlater : p x\n%query goal\n")
+    choices = []
+    for arg in ("px", "earlier", "same"):
+        graph, row = selected_graph("n = x\nearlier = px\nsame = px\n"
+                                    f"step = send {arg}\n%check (send later) : goal\n")
+        readback(row, relative=True, expected_graph=graph)
+        choices.append((graph, row))
+    check_openings(choices)
+
     def packet(body):
         graph, row = selected_graph(f"item = red\n%check {body} : (packet item)\n")
         readback(row, relative=True, expected_graph=graph)
