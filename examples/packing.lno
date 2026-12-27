@@ -1,0 +1,51 @@
+Which packing slip?
+===================
+
+A shipment contains three sealed boxes of screws and two loose
+screws. Two packing slips are on the desk. The red slip lists 14
+screws and the blue slip lists 23. Which one belongs to this shipment?
+
+> shipped : nat -> type
+> red : shipped 14
+> blue : shipped 23
+> oldSize : nat = 4
+>
+> %synth perBox : nat
+> %query shipped (add (mul 3 perBox) 2)
+
+Last year's pack size of four fits the red slip. But an audit of
+six unopened boxes from the same batch counted 42 screws.
+
+> counted : nat -> type
+> audit : counted 42
+> %query counted (mul 6 perBox)
+
+At four per box the audit would have found only 24. No can revisit
+`perBox` and try 14 or 23 from the slips, but neither works. A separate
+branch uses bits to choose among the remaining numbers. That is how
+No can find seven, which fits the audit and picks the blue slip.
+
+Run these commands from the checkout root. Try commenting out the last
+query with `> # %query counted (mul 6 perBox)` to see both slips become
+possible.
+
+```sh
+s=examples/packing.lno
+d=$(mktemp -d)
+no=target/release/no
+"$no" --proof "$s"
+"$no" --bit-depth 12 "$s" | tee "$d/paths"
+```
+
+Each line containing `perBox =` starts with an address for a complete
+choice. Replay one with the same range decoder and check its graph
+against the original source.
+
+```sh
+bits=$(awk '/\) perBox = / {print $1; exit}' "$d/paths")
+"$no" --range --bits "$bits" --proof-graph "$s" > "$d/graph"
+target/release/no-check --verify-proof "$d/graph" "$s"
+```
+
+A trailing `depth_exhausted` means some paths still need more bits.
+The graph verifies one solution. The listing cannot establish uniqueness.

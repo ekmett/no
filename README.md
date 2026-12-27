@@ -254,6 +254,9 @@ two trains that run in the right order.
 A [second seed tray](examples/trays.lno) tells No whether to double
 the size or square it.
 
+The [packing slips](examples/packing.lno) ask No to recover a box size
+that appears nowhere in the declarations.
+
 For [transpose](examples/transpose.no), the plan depends
 on **the term No found**. Lean checks its dimensions and linear matrix
 use. [Element order](LF.md#element-order-in-transpose) also requires
