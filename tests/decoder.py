@@ -2160,6 +2160,16 @@ later : requires chosen = ok
         base = "a : type\nx : a\ny : a\np : a -> type\n"
         select(*forced(base, "p y"), 2)
         select(*forced(base + "pair : a -> a -> type\n", "pair x y"), 3)
+        # The same checked spine can use a hidden parameter inferred
+        # from x or supplied explicitly. The search path is unique.
+        hidden = "a : type\nx : a\ntag : {0 t : type}. t -> type\n"
+        select(*forced(hidden, "tag x"), 3)
+        select(*forced(hidden, "tag {a} x"), 3)
+        select(*forced("a : type\nx : a\n", "tag x",
+                       "(0 tag : {0 t : type}. t -> type, 0 x : a) -> out", "tag x => "), 3)
+        # The hidden index itself need not have a name in the signature.
+        natural = "at : nat -> type\nx : at 0\ntag : {0 n : nat}. at n -> type\n"
+        select(*forced(natural, "tag x"), 3)
         # Substituting the first erased operand fixes the second domain.
         dep = base + "l : p x\nr : p y\nf : (0 i : a) -> p i -> type\n"
         select(*forced(dep, "f y r"), 3)

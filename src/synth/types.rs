@@ -112,11 +112,13 @@ impl Search<'_> {
                 // A type can mention erased and already consumed locals.
                 // Their domains live immediately before their binders.
                 let entry = (self.k.push(Var(i)), self.k.weaken(dom, i + 1)?);
-                if self.k.explicit_family(dom)? {
+                if self.k.index_family(dom)? {
                     families.push(entry);
-                } else {
-                    objects.push(entry);
+                    if !matches!(self.k.node(dom), Pi(_, _, _, Binder::Implicit)) {
+                        continue;
+                    }
                 }
+                objects.push(entry);
             }
         }
         let printable = |id| self.k.spelling(id).is_none_or(|name| !bound.contains(name));
@@ -144,10 +146,12 @@ impl Search<'_> {
                 }
             }
             families.retain(|&(_, kind)| {
-                let Pi(_, domain, _, _) = self.k.node(kind) else {
+                let Pi(_, domain, _, vis) = self.k.node(kind) else {
                     return false;
                 };
-                domain == TYPE
+                // Hidden domains need no independently available operand.
+                vis == Binder::Implicit
+                    || domain == TYPE
                     || !objects.is_empty()
                         && self
                             .k
@@ -162,54 +166,87 @@ impl Search<'_> {
         })
     }
 
-    // The size-one leaf paid for the first application. Every later
-    // argument spends another unit from the same constructor allowance.
+    // The size-one leaf pays for the first application, including an
+    // omitted one. Every subsequent application shares the same budget.
     fn indexed_choice(
         &mut self,
         indices: &TypeNames,
         remaining: &mut usize,
+        omitted: &mut bool,
     ) -> Result<Option<Id>, String> {
         let (d, pool) = self.address.as_mut().unwrap();
         let Some(i) = d.lf_uniform(self.k, indices.families.len(), pool) else {
             return Ok(None);
         };
         let (mut head, mut kind) = indices.families[i];
-        let mut matching = Vec::new();
-        while let Pi(_, domain, body, _) = self.k.node(kind) {
-            self.k.tick()?;
-            let args = if domain == TYPE {
-                &indices.atoms
-            } else {
-                matching.clear();
-                for &(arg, ty) in &indices.objects {
-                    self.k.tick()?;
-                    if self.k.equal_at(domain, ty, self.domains.len())? {
-                        matching.push(arg);
+        let depth = self.domains.len();
+        crate::elab::matching(self.k, |m| {
+            let mut matching = Vec::new();
+            let mut position = 0;
+            let mut infer = false;
+            while let Pi(_, domain, body, binder) = m.kernel().node(kind) {
+                m.kernel().tick()?;
+                position += 1;
+                if position > 1 {
+                    if *remaining == 0 {
+                        d.unresolved();
+                        return Ok(None);
+                    }
+                    *remaining -= 1;
+                    if d.defer(*remaining) {
+                        return Ok(None);
                     }
                 }
-                &matching
-            };
-            if args.is_empty() {
-                return Ok(None);
-            }
-            let Some(i) = d.lf_uniform(self.k, args.len(), pool) else {
-                return Ok(None);
-            };
-            let arg = args[i];
-            head = self.k.push(App(head, arg));
-            kind = self.k.subst(body, arg)?;
-            if kind != TYPE {
-                if *remaining == 0 {
-                    d.unresolved();
+                if binder == Binder::Implicit {
+                    // Omitted parameters are shared across all later
+                    // fields. Only explicit operands have an address.
+                    let hole = m.fresh(head, position, depth);
+                    kind = m.kernel().subst(body, hole)?;
+                    *omitted = true;
+                    infer = true;
+                    continue;
+                }
+                let domain = if infer {
+                    m.normal(domain, depth)?
+                } else {
+                    domain
+                };
+                let open = infer && !m.kernel().fixed_under(domain, depth);
+                let (arg, ty) = if domain == TYPE {
+                    let Some(i) = d.lf_uniform(m.kernel(), indices.atoms.len(), pool) else {
+                        return Ok(None);
+                    };
+                    (indices.atoms[i], TYPE)
+                } else {
+                    let args = if open {
+                        &indices.objects
+                    } else {
+                        matching.clear();
+                        for &(arg, ty) in &indices.objects {
+                            m.kernel().tick()?;
+                            if m.kernel().equal_at(domain, ty, depth)? {
+                                matching.push((arg, ty));
+                            }
+                        }
+                        &matching
+                    };
+                    if args.is_empty() {
+                        return Ok(None);
+                    }
+                    let Some(i) = d.lf_uniform(m.kernel(), args.len(), pool) else {
+                        return Ok(None);
+                    };
+                    args[i]
+                };
+                if open && !matches!(m.constrain(domain, ty, depth), Ok(true)) {
+                    m.kernel().check_budget()?;
                     return Ok(None);
                 }
-                *remaining -= 1;
-                if d.defer(*remaining) {
-                    return Ok(None);
-                }
+                head = m.kernel().push(App(head, arg));
+                kind = m.kernel().subst(body, arg)?;
             }
-        }
-        Ok(Some(head))
+            Ok(Some(head))
+        })
     }
 
     fn type_choice(&mut self, remaining: &mut usize) -> Result<Option<Id>, String> {
@@ -237,6 +274,7 @@ impl Search<'_> {
         *remaining -= size;
         let indices = self.type_names(size > 0)?;
         let atoms = &indices.atoms;
+        let mut omitted = false;
         let mut todo = vec![Build::Draw(size)];
         let mut terms = Vec::new();
         while let Some(step) = todo.pop() {
@@ -254,7 +292,8 @@ impl Search<'_> {
                     let count = 4 + usize::from(n == 1 && !indices.families.is_empty());
                     match d.lf_uniform(self.k, count, pool) {
                         Some(4) => {
-                            let Some(t) = self.indexed_choice(&indices, remaining)? else {
+                            let Some(t) = self.indexed_choice(&indices, remaining, &mut omitted)?
+                            else {
                                 return Ok(None);
                             };
                             terms.push(t);
@@ -294,6 +333,10 @@ impl Search<'_> {
         if !self.source.visible(self.k, ty)? || self.probe(ty, Some(TYPE), None, false)?.is_none() {
             return Ok(None);
         }
+        if omitted {
+            let checked = self.elaborate(ty, TYPE)?;
+            self.limits.indices.insert(ty, checked);
+        }
         Ok(Some(ty))
     }
 
@@ -331,7 +374,8 @@ impl Search<'_> {
                 }
                 head = self.k.push(App(head, ty_arg));
                 self.written.insert(head);
-                open.ty = self.k.subst(body, ty_arg)?;
+                let checked = self.limits.indices.get(&ty_arg).copied().unwrap_or(ty_arg);
+                open.ty = self.k.subst(body, checked)?;
             }
             let result = self.k.whnf(open.ty)?;
             if !matches!(self.k.node(result), Pi(..)) {

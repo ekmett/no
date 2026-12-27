@@ -213,6 +213,7 @@ fn local_name<'a>(name: &'a str, module: Module<'_>) -> &'a str {
 }
 
 struct Pretty<'a> {
+    surface: bool,
     names: &'a mut Vec<String>,
     domains: Vec<Id>,
 }
@@ -697,7 +698,7 @@ impl Kernel {
             let (id, ty) = (d.id, d.ty);
             let heads = if ty == TYPE {
                 &mut types
-            } else if indexed && self.explicit_family(ty)? && self.class_methods(id).is_none() {
+            } else if indexed && self.index_family(ty)? && self.class_methods(id).is_none() {
                 &mut families
             } else {
                 continue;
@@ -713,7 +714,11 @@ impl Kernel {
         Ok((types, families))
     }
 
-    pub fn explicit_family(&mut self, mut kind: Id) -> Result<bool, String> {
+    pub fn index_family(&mut self, mut kind: Id) -> Result<bool, String> {
+        while let Pi(Qty::Zero, _, body, Binder::Implicit) = self.node(kind) {
+            self.tick()?;
+            kind = body;
+        }
         if kind == TYPE {
             return Ok(false);
         }
@@ -3125,6 +3130,22 @@ impl Kernel {
         self.pretty_in(None, t, names, d)
     }
 
+    // An unelaborated type operand omits the inferred slots already.
+    // The next written argument must stay explicit even when the
+    // declaration starts with a hidden binder.
+    pub fn pretty_surface_type(&self, t: Id, names: &mut Vec<String>, d: usize) -> String {
+        self.pretty_at(
+            t,
+            &mut Pretty {
+                names,
+                domains: Vec::new(),
+                surface: true,
+            },
+            d,
+            None,
+        )
+    }
+
     pub fn pretty_in(
         &self,
         module: Module<'_>,
@@ -3133,6 +3154,7 @@ impl Kernel {
         d: usize,
     ) -> String {
         let mut env = Pretty {
+            surface: false,
             names,
             domains: Vec::new(),
         };
@@ -3165,6 +3187,7 @@ impl Kernel {
         d: usize,
     ) -> (String, Vec<String>) {
         let mut env = Pretty {
+            surface: false,
             names: &mut Vec::new(),
             domains: Vec::new(),
         };
@@ -3216,7 +3239,11 @@ impl Kernel {
                     return local_name(&name, module).to_owned();
                 }
                 let head = self.pretty_at(f, env, d - 1, module);
-                let implicit = self.implicit_domain(f, &env.domains, d);
+                let implicit = if env.surface {
+                    None
+                } else {
+                    self.implicit_domain(f, &env.domains, d)
+                };
                 if implicit.is_some_and(|a| self.class_application(a).is_some())
                     || self.has_classes() && self.is_instance(x)
                 {

@@ -1828,7 +1828,7 @@ local type parameters. Each `not`, `&`, linear arrow or unrestricted
 arrow costs one more step. The remaining depth is shared across the
 type arguments and the parts of each compound type.
 
-Search can also choose a visible type family with explicit parameters,
+Search can also choose a visible type family with explicit operands,
 including one bound locally. With `x : a`, `y : a` and `pair : a -> a -> type`,
 for example, `rule {pair x y} (z => z)` spends one step on the rule and
 one per application. The first application is an alternative to the
@@ -1842,10 +1842,16 @@ In `family : (0 i : a) -> p i -> type`, selecting `x` for `i` makes the
 next argument require `p x`. Occurrences in a type are erased, so an
 index does not consume a linear input.
 
+A family can begin with erased implicit parameters that its explicit
+operands determine. With `tag : {0 t : type}. t -> type` and `x : a`,
+search can write `tag x`. This gives the same graph as `tag {a} x`.
+Both applications cost depth, but the inferred argument adds no
+choice to the address.
+
 Search can try the current size or move to the next. Going beyond
 the remaining depth leaves an `unresolved` branch, even if another
-branch succeeded. Dependent products, computed indices and families
-requiring implicit arguments can still be inferred or supplied by hand.
+branch succeeded. Dependent products and computed indices can still
+be inferred or supplied by hand.
 
 #### Choosing a class carrier
 

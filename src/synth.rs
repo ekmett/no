@@ -270,6 +270,9 @@ struct Boundary {
 
 #[derive(Default)]
 struct Limits {
+    // Raw type choices carrying omitted parameters, and their checked
+    // versions for substitution into the remaining premise domains.
+    indices: std::collections::HashMap<Id, Id>,
     eliminators: Option<Rc<[Id]>>,
     resolution: bool,
     families: std::collections::HashMap<Id, bool>,
@@ -504,6 +507,11 @@ impl Search<'_> {
         while let Some(part) = pending.pop() {
             match part {
                 Text(text) => out.push_str(text),
+                Part::Explicit(ty) if self.limits.indices.contains_key(&ty) => out.push_str(
+                    &self
+                        .k
+                        .pretty_surface_type(ty, &mut self.names, crate::lf::MAX_CHECK_DEPTH),
+                ),
                 Part::Explicit(ty) => out.push_str(&self.k.pretty(
                     ty,
                     &mut self.names,
