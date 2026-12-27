@@ -2725,6 +2725,20 @@ graph binds `first = y` and `second = first`. A third goal `p second`
 can use `py`. Lean unfolds both earlier results to compare `p second`
 with `p y`. If the first result were `x`, the same proof would fail.
 
+For a goal that depends on two earlier choices, try
+[an adapter for the talk](examples/projector.lno). The
+[walkthrough](proof/lean/README.md#an-adapter-for-the-talk)
+projects both working setups onto a single public plan.
+
+The [sequence planner](formal/LFSequenceRows.lean) for source-only proofs requires the
+`%synth` goals to form a final block. It lists candidates for each
+goal using earlier names, single applications such as `f x` and
+functions of the form `x => f x`. Family indices must be names.
+A later fact can constrain several earlier choices. For example,
+`hallPort` requires both `venue = hall` and `plug = hdmi`.
+A graph can pass `--verify-relative` yet use a term outside these
+finite lists.
+
 For [several bindings](formal/README.md#several-bindings-in-one-graph),
 Lean can follow earlier definitions and reduce applications while
 comparing types under binders. The comparison descends at most 256

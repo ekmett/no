@@ -213,6 +213,36 @@ with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
     source, term, dag, plan, weakened, full = (
         root / path for path in ("goal.no", "term", "graph", "plan", "weakened", "values"))
+    # A body can refer to two earlier synthesized names, or spell
+    # out their definitions. Conversion cannot merge these callers.
+    pipeline = ("a : type\nx : a\ny : a\np : a -> type\nq : a -> type\n"
+                "px : p x\npy : p y\nmx : p x -o q x\nmy : p y -o q y\n"
+                "%synth item : a\n%synth token : p item\n"
+                "%synth lift : p item -o q item\n%synth done : q item\n")
+    plan_for(pipeline)
+    readback(relative=True)
+    variants = []
+    for name, f, result in (("x", "mx", "mx px"), ("x", "mx", "lift token"),
+                            ("y", "my", "lift token"), ("y", "u => my u", "lift token")):
+        term.write_text(f"item = {name}\ntoken = p{name}\nlift = {f}\ndone = {result}\n")
+        graph = run(check, "--compile-proof", term, source)
+        dag.write_text(graph)
+        row = run(lean, "--spine-values", dag, source)
+        readback(row, relative=True, expected_graph=graph)
+        variants.append((graph, row))
+    assert len({row for _, row in variants}) == len(variants)
+    for graph, row in variants:
+        dag.write_text(graph)
+        for other, values in variants:
+            full.write_text(values)
+            run(lean, "--link-spine", source, plan, full, dag, reject=other != graph)
+    source.write_text(pipeline.replace("%synth item", "unused : p px\n%synth item"))
+    run(lean, "--spine-plan", source, reject=True)
+    full.write_text(row)
+    source.write_text(pipeline.replace("%synth item", "spare : a\n%synth item"))
+    run(lean, "--spine-values", dag, source)
+    run(lean, "--link-spine", source, plan, full, dag, reject=True)
+
     # A comma inside braces preserves implicit visibility. Reusing the
     # graph should not let a plan cross a change of source bytes.
     push = ("vec : nat -> type -> type\n"

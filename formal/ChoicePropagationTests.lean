@@ -1,4 +1,4 @@
-import ChoicePropagation
+import ChoiceSearch
 
 namespace No.ChoiceRelation.PropagationTests
 set_option autoImplicit false
@@ -59,6 +59,11 @@ private def exhausted : Outcome ns ts → Bool
 #guard checked (solve [2,2,3,2,2] [flip 0 3,flip 1 4])
 #guard impossible (solve (List.replicate 65 2) [flip 64 64])
 
+-- A pin retains every matching occurrence. A second pin distinguishes
+-- two alternatives carrying the same label in the first observation.
+#guard picks (solve [3,1] [edge 0 1 [9,9,8] [9],edge 1 0 [9] [8,9,8]]) == some [1,0]
+#guard impossible (solve [3,1] [edge 0 1 [9,9,8] [7]])
+
 -- A satisfiable ground partition belongs to the wider public relation.
 #guard unsupported (solve [3,2] [edge 0 1 [0,0,1] [0,1]])
 #guard unsupported (solve [2] [same 0 1])
@@ -70,6 +75,32 @@ private def exhausted : Outcome ns ts → Bool
 #guard exhausted (solve [2] [flip 0 0] 1)
 #guard exhausted (solve [2,2] (List.replicate 100 (same 0 1)) 100)
 #guard checked (solve [2,2] (List.replicate 100 (same 0 1)))
+
+-- Two ordinals agree on the first observation, but the later one
+-- alone satisfies the second. No allocation depends on the label size.
+#guard picks (search [3,2,1]
+  [edge 0 1 [2^200,2^200,4] [4,2^200],edge 2 0 [7] [8,7,8]]) == some [1,1,0]
+
+-- A mismatch on one self row can double a column or leave it empty.
+#guard picks (search [4] [edge 0 0 [0,1,1,2] [1,0,1,0]]) == some [2]
+#guard checked (search [3,3,4] [edge 0 1 [0,1,0] [1,1,0],
+  edge 1 2 [0,0,1] [1,1,0,1],edge 0 2 [1,2,1] [1,2,1,2]])
+#guard unsupported (search [3] [edge 0 1 [0,0,1] [0,1]])
+#guard exhausted (search [3,2] [edge 0 1 [0,0,1] [0,1]] 1)
+#guard match search [3] [edge 0 0 [0,0,1] [1,1,0]] with
+  | .failed => true
+  | _ => false
+
+-- Test the replay hook itself. Equal incidence sets must retain both
+-- original ordinals and each terminal check needs its own allowance.
+open LFRelative.ExactCover (walk initial recover Replay)
+#guard [0,1].all fun j =>
+  let r : Replay := ⟨100,fun xs => recover xs == [j]⟩
+  let todo := [LFRelative.ExactCover.Task.split (initial 0 [[[],[]]])]
+  (walk 0 r.cost r.cost todo (some r)).isNone &&
+    match walk 0 1000 1000 todo (some r) with
+    | some (some xs,_) => recover xs == [j]
+    | _ => false
 
 #print axioms no_record
 end No.ChoiceRelation.PropagationTests

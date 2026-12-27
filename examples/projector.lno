@@ -1,0 +1,36 @@
+An adapter for the talk
+=======================
+
+The attic is free, but its projector takes VGA. The speaker brought
+only HDMI and USB-C adapters. Which room can host the talk?
+
+> room : type
+> attic : room
+> hall : room
+> studio : room
+>
+> adapter : type
+> vga : adapter
+> hdmi : adapter
+> usbc : adapter
+>
+> fits : room -> adapter -> type
+> atticPort : fits attic vga
+> hallPort : fits hall hdmi
+> studioPort : fits studio usbc
+>
+> packed : adapter -> type
+> inBag : packed hdmi
+> inCase : packed usbc
+
+Try the attic first. The connection works with VGA, but there is
+no proof of `packed vga`. To finish, go back and change the room.
+
+> %synth venue : room
+> %synth plug : adapter
+> %synth connection : fits venue plug
+> %synth ready : packed plug
+
+Run `no --proof examples/projector.lno`. The hall with HDMI and
+the studio with USB-C both work. In each answer, the adapter at
+the projector is the same one the speaker packed.

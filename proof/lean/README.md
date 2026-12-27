@@ -222,6 +222,7 @@ causes rejection.
 ```
 
 You can omit the graph for [single-file relative LF plans](../../LF.md#one-plan-for-both-receipt-proofs),
+[dependent choices across several goals](#an-adapter-for-the-talk),
 [checked class dispatch](#checked-class-dispatch)
 and [class-function refinements](#checking-one-function-on-several-inputs).
 In `--prove-gold-spine MODE SOURCE NEW_PROOF` the writer searches for
@@ -319,6 +320,66 @@ target/release/no-check --compile-proof "$d/term" "$d/use.no" > "$d/graph"
 Verification establishes existence under the same Gold assumptions.
 It takes the public sources and proof alone and leaves the choice of
 term open.
+
+### An adapter for the talk
+
+In [projector.lno](../../examples/projector.lno), the speaker needs
+a room and a matching adapter. The attic takes VGA, which the speaker
+left at home. Run No to find a complete setup and check its graph.
+
+```sh
+d=$(mktemp -d)
+s=examples/projector.lno
+check=target/release/no-check
+lean=formal/.lake/build/bin/no-lean
+k=proof/lean/.lake/build/bin/no-lean-projection
+target/release/no --proof-graph "$s" > "$d/setup.graph"
+"$check" --verify-proof "$d/setup.graph" "$s"
+```
+
+The hall and studio both work. Derive a single plan from the source,
+then project each answer into its own assignment. Read back each
+assignment to see which room it selects. Keep these files on the
+producer's side.
+
+```sh
+"$lean" --spine-plan "$s" > "$d/plan"
+cat > "$d/hall" <<'EOF'
+venue = hall
+plug = hdmi
+connection = hallPort
+ready = inBag
+EOF
+cat > "$d/studio" <<'EOF'
+venue = studio
+plug = usbc
+connection = studioPort
+ready = inCase
+EOF
+for room in hall studio; do
+  "$check" --compile-proof "$d/$room" "$s" > "$d/$room.graph"
+  "$lean" --spine-values "$d/$room.graph" "$s" > "$d/$room.values"
+  "$lean" --link-spine "$s" "$d/plan" "$d/$room.values" "$d/$room.graph"
+  "$lean" --spine-proof "$d/$room.values" "$s"
+done
+```
+
+The link check rejects the hall assignment paired with the studio
+graph. To prove that a setup exists, let the writer find one directly.
+The verifier needs only the source and the resulting proof.
+
+```sh
+"$k" --prove-gold-spine padded "$s" "$d/talk.gold"
+"$k" --verify-gold-spine padded "$s" "$d/talk.gold"
+```
+
+Under the [Gold assumptions](../../SOUNDNESS.md#lf-inhabitation-from-the-source-alone),
+acceptance means the choices fit together under the declared facts.
+It leaves the room open. The [privacy bound](../../SOUNDNESS.md#one-sequential-byte-stream)
+for padding uses an ideal model. Real proofs can disclose witness data.
+[`--verify-gold-events`](#checking-a-public-lf-graph)
+checks a public graph. The hall and studio give different public
+statements even though both graphs make the same use of resources.
 
 ### One caller satisfying open equations
 

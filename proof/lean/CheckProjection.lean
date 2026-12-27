@@ -304,6 +304,7 @@ private def moduleClaim : GoldModules.Claim → String
 private def spineClaim : GoldSpineDispatch.Claim → String
   | .existing c => moduleClaim c
   | .openLaws => GoldOpenLaw.claim
+  | .sequence => GoldSpineDispatch.sequenceClaim
 
 private def checkSpine (profile source proof : String) : IO UInt32 :=
   verifyGold profile proof fun mode => do

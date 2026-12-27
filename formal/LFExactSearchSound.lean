@@ -364,6 +364,43 @@ theorem monotone {larger : Nat} (le : fuel ≤ larger)
   obtain ⟨extra,rfl⟩ := Nat.exists_eq_add_of_le le
   exact search_more extra done
 
+-- No returned tuple bypasses the terminal check, including when all
+-- ports have empty read sets. Each successful replay pays its own cost.
+theorem replayed {n steps fuel left : Nat} {ts : List Task} {xs : List Row} {r : Replay}
+    (hit : walk n steps fuel ts (some r) = some (some xs,left)) :
+    r.accept xs ∧ left + r.cost ≤ fuel := by
+  induction steps generalizing ts fuel with
+  | zero => cases ts <;> simp [walk] at hit
+  | succ steps ih =>
+    cases ts with
+    | nil => simp [walk] at hit
+    | cons t ts =>
+      simp only [walk] at hit
+      split at hit
+      · rename_i room
+        cases action : advance n t (some r) with
+        | next todo =>
+          rw [action] at hit
+          have rest := ih hit
+          exact ⟨rest.1, by omega⟩
+        | done found =>
+          rw [action] at hit
+          cases Option.some.inj hit
+          cases t with
+          | choose b rows =>
+            cases rows <;> simp [advance] at action
+            split at action <;> contradiction
+          | split b =>
+            by_cases empty : b.cols.isEmpty
+            · simp [advance,empty] at action
+              split at action <;> try contradiction
+              cases action
+              simp [Replay.charge,empty] at room ⊢
+              exact ⟨by assumption,by omega⟩
+            · simp [advance,empty] at action
+      · contradiction
+
+#print axioms replayed
 #print axioms inside_of_build
 #print axioms walk_more
 #print axioms branch_more

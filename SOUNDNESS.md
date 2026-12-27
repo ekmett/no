@@ -1347,6 +1347,30 @@ the effective plan for that mode. No prover-supplied graph or assignment
 enters verification. Compilation or selection failure stops the reader
 before it requests proof bytes.
 
+For a single file, the [sequence selector](formal/LFSequencePlan.lean)
+checks for several ordered goals after literate extraction. If it
+recognizes a sequence, a planning failure ends that request. Other
+files keep the earlier routes. The sequence plan includes the original
+UTF-8 source, including prose, and a syntax marker. The compiler checks
+formation of the declarations and registers a finite set of candidates
+for each goal before seeing any graph or proof.
+
+The [sequence bound](formal/GoldSequenceSound.lean) concerns simultaneous
+inhabitation under the declared assumptions. One checked assignment
+determines a list of terms. Each term checks at its original goal with
+empty final linear usage, with exactly the earlier selected bodies
+available for conversion. The verdict leaves those choices open.
+If the plan has no satisfying assignment, the observer bound applies
+to acceptance itself. An empty finite search space need not rule out
+an LF term outside the plan.
+
+Both modes use the original [choice plan](formal/ChoiceReady.lean),
+which meets the padded size limits with cap zero. For issuance, a
+supplied graph must check in full and its ordered terms must match
+the selected candidates exactly. Failure never triggers search for a
+replacement. Without a graph, the bounded solver must supply a checked
+assignment. Exhausting its budget leaves feasibility open.
+
 For imports, ordinary definitions or classes, fix the entire
 [snapshot](formal/ModuleSnapshot.lean). It contains the entry and at
 most 4,096 siblings, with at most 262,144 UTF-8 bytes of source in total.
@@ -1562,7 +1586,7 @@ Refusal is included. Failed search, projection or selection leaves
 inhabitation open. This finite ideal result gives no concrete
 zero-knowledge guarantee.
 
-For independent and related open equations, the
+For binding sequences and independent or related open equations, the
 [prepared-job proof](formal/GoldOpenLawRelease.lean) connects the actual
 padded reader and writer to the selected arithmetic statement. Fix the
 public source, compiled plan, observer and nonce history. The
@@ -1571,7 +1595,7 @@ before the request and before either handle's read boundaries are chosen.
 It applies to successful source search and to every successfully
 projected graph. The observation includes sampling refusals and the
 verifier's response, with the same bound as for the arithmetic writer.
-A comparison plan can have no eligible requests.
+A sequence or comparison plan can have no eligible requests.
 
 The theorem uses the existing finite ideal model and reliable handles.
 Invalid graphs and unsuccessful searches fail before sampling. The

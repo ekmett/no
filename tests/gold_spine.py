@@ -1332,6 +1332,86 @@ combine : a -> b -o c
         proof.unlink()
 
 
+def binding_sequence(source):
+    # Distinct proofs of p x share an index. The last two choices must
+    # still agree on the actual term assigned to item.
+    code = """a : type
+x : a
+y : a
+p : a -> type
+q : a -> type
+px : p x
+again : p x
+py : p y
+qx : q x
+qy : q y
+%synth item : a
+%synth token : p item
+%synth receipt : q item
+"""
+    source.write_text(code)
+    public = run(lean, "--spine-plan", source)
+    plan.write_bytes(public)
+    records = []
+    for item, token in [("x", "px"), ("x", "again"), ("y", "py")]:
+        term.write_text(f"item = {item}\ntoken = {token}\nreceipt = q{item}\n")
+        dag.write_bytes(run(check, "--compile-proof", term, source))
+        term.unlink()
+        run(check, "--verify-proof", dag, source)
+        values = run(lean, "--spine-values", dag, source)
+        record.write_bytes(values)
+        run(lean, "--link-spine", source, plan, record, dag)
+        records.append(values)
+    assert len(set(records)) == 3
+    record.write_bytes(records[0])
+    run(lean, "--link-spine", source, plan, record)
+    run(lean, "--link-spine", source, plan, record, dag, reject=True)
+    record.unlink()
+
+    # A supplied graph with a mismatched last binding cannot trigger
+    # fallback to search, even though the public source is solvable.
+    graph = dag.read_bytes()
+    assert b"bind receipt " in graph
+    dag.write_bytes(graph.replace(b"bind receipt ", b"bind wrong "))
+    issue(source, "plain", reject=True)
+    assert not proof.exists()
+    dag.write_bytes(graph)
+    claim = b"simultaneous LF inhabitation in source order relative to the declared globals"
+    issue(source, "plain")
+    dag.unlink()
+    verify(source, "plain", claim=claim)
+    refuse("plain", source.name, code.replace("again", "other").encode())
+    proof.unlink()
+
+    # Source-only issuance uses exactly the same public statement.
+    run(projection, "--prove-gold-spine", "padded", source, proof)
+    plan.write_bytes(public)
+    verify(source, "padded", claim=claim)
+    proof.unlink()
+
+    # The schedule parses, but the final family operand has the wrong
+    # type. Refuse before trying to open either missing private input.
+    source.write_text(code.replace("receipt : q item", "receipt : q token"))
+    reason = b"unsupported or oversized LF binding sequence"
+    run(projection, "--prove-gold-spine", "plain", source, dag, proof,
+        reject=True, reason=reason)
+    run(projection, "--verify-gold-spine", "plain", source, proof,
+        reject=True, reason=reason)
+    assert not proof.exists()
+
+    conflict = code.replace("py : p y\nqx : q x\n", "")
+    source.write_text(conflict)
+    run(projection, "--prove-gold-spine", "plain", source, proof, reject=True)
+    assert not proof.exists()
+
+
+with tempfile.TemporaryDirectory() as public, tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    plan, term, dag, record, proof = (
+        root / path for path in ("plan", "term", "graph.lno", "values", "proof.lno"))
+    binding_sequence(Path(public) / "bindings.no")
+
+
 def linked_events():
     source = root / "take.no"
     rows = root / "events"

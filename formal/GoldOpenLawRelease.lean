@@ -1,3 +1,4 @@
+import GoldSequenceSound
 import GoldComparisonSound
 import GoldPermutationSound
 import GoldOpenLawAdmission
@@ -15,7 +16,7 @@ open NativeCalls (Program Entry)
 open GoldAdmissionStream (Prepared)
 open GoldSpineDispatch (choose picked)
 open SimulationVerify (after)
-variable {snap : Snapshot}
+variable {snap : Snapshot} {src : GoldLFAdmission.Source}
 
 private def statementCase {text : String} {tape : Record.Plan}
     (decoded : TextRecord.decodePlan text = some tape)
@@ -24,21 +25,21 @@ private def statementCase {text : String} {tape : Record.Plan}
   ⟨text.toUTF8,none,text,none,selected.choose,(GoldWire.canonical decoded).1,
     trivial,selected.choose_spec,.inr rfl,selected.choose.parsed⟩
 
-def writer (snap : Snapshot) (request : Option ByteArray) :=
-  fun h => (choose (.modules snap)).writer h .padded request
+def writeSource (src : GoldLFAdmission.Source) (request : Option ByteArray) :=
+  fun h => (choose src).writer h .padded request
 
-def reader (snap : Snapshot) :=
-  fun h => ((choose (.modules snap)).prepare h .padded).map Prod.snd
+def readSource (src : GoldLFAdmission.Source) :=
+  fun h => ((choose src).prepare h .padded).map Prod.snd
 
 private theorem prepared_record {text : String} {tape : Record.Plan}
     (decoded : TextRecord.decodePlan text = some tape)
     (selected : ∃ r, GoldAdmission.select .padded text = some r)
     {request : Option ByteArray} {ws : List Nat} (checked : Record.check tape ws)
-    (job : ∀ h, writer snap request h =
+    (job : ∀ h, writeSource src request h =
       GoldAdmission.prepareWriter h 256 .padded text.toUTF8 (GoldValues.encode ws))
-    (file : ∀ h, reader snap h = .ok (GoldAdmission.prepareReader h 256 .padded text)) :
+    (file : ∀ h, readSource src h = .ok (GoldAdmission.prepareReader h 256 .padded text)) :
     Prepared (statementCase decoded selected).source.link (GoldValues.encode ws)
-      (writer snap request) (reader snap) := by
+      (writeSource src request) (readSource src) := by
   let d := statementCase decoded selected
   have same : d.route.original = tape := Option.some.inj (d.route.parsed.symm.trans decoded)
   have valid : Record.check d.route.original ws := by rw [same]; exact checked
@@ -48,9 +49,12 @@ private theorem prepared_record {text : String} {tape : Record.Plan}
   refine ⟨eligible,fun h => ?_,fun h => ?_⟩
   · rw [job]
     exact prior.write h
-  · change reader snap h = .ok (GoldVerifierInput.reader h 256 .padded d.route.text)
+  · change readSource src h = .ok (GoldVerifierInput.reader h 256 .padded d.route.text)
     rw [file,GoldAdmission.prepareReader,selected.choose_spec]
     rfl
+
+abbrev writer (snap : Snapshot) := writeSource (.modules snap)
+abbrev reader (snap : Snapshot) := readSource (.modules snap)
 
 private theorem selected_native {text : String}
     (native : ∃ r, GoldAdmission.select .padded text = some r ∧ r.lowered = false) :
@@ -69,9 +73,9 @@ theorem Plan.prepared {request : Option ByteArray} {ws : List Nat}
       (GoldOpenLaw.reader snap) := by
   apply prepared_record p.target.decoded (selected_native (p.native .padded)) (p.checked ok)
   · intro h
-    rw [GoldOpenLaw.writer,(picked h .padded p request).2,p.writer_eq ok]
+    rw [writeSource,(picked h .padded p request).2,p.writer_eq ok]
   · intro h
-    rw [GoldOpenLaw.reader,(picked h .padded p request).1]
+    rw [readSource,(picked h .padded p request).1]
     rfl
 
 variable {A B : Type} (before : Program B)
@@ -79,7 +83,7 @@ variable {A B : Type} (before : Program B)
 
 -- The simulator is chosen before a request and before either handle's
 -- fragmentation. Failed graph checks are not sampling refusals.
-abbrev Guarantee (snap : Snapshot) (c : LinkedBatch.Link)
+abbrev SourceGuarantee (src : GoldLFAdmission.Source) (c : LinkedBatch.Link)
     (eligible : Option ByteArray → Prop) (history : List Bytes) {Q N : Nat}
     (early : NativeIdeal.Budget before Q)
     (later : SimulationVerify.ProbeBudget before probe N) : Prop :=
@@ -91,15 +95,15 @@ abbrev Guarantee (snap : Snapshot) (c : LinkedBatch.Link)
           let showAll := GoldAdmissionBytes.visible (A:=A) (B:=B) c
           let sim := SimulationBytes.distribution c.src.val s f.N 256 before (after c.src.val probe)
           let out := GoldAdmissionStream.observations entropy file before probe c
-            (GoldOpenLaw.writer snap request) (GoldOpenLaw.reader snap) s tail
+            (GoldOpenLaw.writeSource src request) (GoldOpenLaw.readSource src) s tail
           LateMask.Close 1 (SimulationBytes.error history f 256)
             (out.map (Option.map showAll)) ((sim.map showAll).map some)
 
 private theorem uniform {c : LinkedBatch.Link} {eligible : Option ByteArray → Prop}
-    (ready : ∀ request, eligible request → ∃ v, Prepared c v (writer snap request) (reader snap))
+    (ready : ∀ request, eligible request → ∃ v, Prepared c v (writeSource src request) (readSource src))
     (history : List Bytes) {Q N : Nat} (early : NativeIdeal.Budget before Q)
     (later : SimulationVerify.ProbeBudget before probe N) :
-    Guarantee before probe snap c eligible history early later := by
+    SourceGuarantee before probe src c eligible history early later := by
   obtain ⟨base,n,enough⟩ := GoldAdmissionStream.release before probe c history early later
   refine ⟨base,n,?_⟩
   intro support horizon sub room
@@ -108,6 +112,8 @@ private theorem uniform {c : LinkedBatch.Link} {eligible : Option ByteArray → 
   intro request ok
   obtain ⟨v,h⟩ := ready request ok
   exact all v _ _ h
+
+abbrev Guarantee (snap : Snapshot) := SourceGuarantee before probe (.modules snap)
 
 theorem Plan.release (history : List Bytes) {Q N : Nat} (early : NativeIdeal.Budget before Q)
     (later : SimulationVerify.ProbeBudget before probe N) :
@@ -140,7 +146,7 @@ theorem prepared {request : Option ByteArray} {ws : List Nat}
   apply prepared_record p.target.decoded (selected_native (p.native .padded)) (p.assigned ok)
   · exact fun h => p.writer_eq ok h .padded
   · intro h
-    rw [reader,p.source]
+    rw [GoldOpenLaw.readSource,p.source]
     rfl
 
 -- In particular the theorem does not assume that an arbitrary
@@ -186,7 +192,7 @@ theorem prepared {request : Option ByteArray} {ws : List Nat}
   apply prepared_record p.target.decoded (p.selected_route support) (p.assigned ok)
   · exact fun h => p.writer_eq ok h .padded
   · intro h
-    rw [reader,p.source]
+    rw [GoldOpenLaw.readSource,p.source]
     rfl
 
 theorem release {A B : Type} (before : Program B)
@@ -203,3 +209,44 @@ theorem release {A B : Type} (before : Program B)
 #print axioms release
 end
 end No.GoldSpineDispatch.PermutationPlan
+
+namespace No.GoldSpineDispatch.Sequence
+set_option autoImplicit false
+noncomputable section
+open GoldOpenLaw (statementCase selected_native prepared_record writeSource readSource
+  SourceGuarantee uniform)
+open GoldAdmissionStream (Prepared)
+open NativeCalls (Program Entry)
+open Encoding (Bytes)
+
+variable {source path : String} {input : ByteArray}
+    (t : LFSequencePlan.Target source path) (raw : GoldSpine.decode input = some source)
+
+abbrev link := (statementCase t.decoded (selected_native (native t .padded))).source.link
+
+include raw
+
+theorem prepared {request : Option ByteArray} {ws : List Nat}
+    (ok : sequenceAssignment t request = .ok ws) :
+    Prepared (link t) (GoldValues.encode ws) (writeSource (.file path input) request)
+      (readSource (.file path input)) := by
+  apply prepared_record t.decoded (selected_native (native t .padded)) (checked t ok)
+  · exact fun h => writer_eq t raw ok h .padded
+  · intro h
+    rw [readSource,reader t raw]
+    rfl
+
+theorem release {A B : Type} (before : Program B)
+    (probe : List Entry × B → RawPrivacy.Observer A)
+    (history : List Bytes) {Q N : Nat} (early : NativeIdeal.Budget before Q)
+    (later : SimulationVerify.ProbeBudget before probe N) :
+    SourceGuarantee before probe (.file path input) (link t)
+      (fun r => ∃ ws, sequenceAssignment t r = .ok ws) history early later := by
+  refine uniform before probe ?_ history early later
+  rintro request ⟨_,ok⟩
+  exact ⟨_,prepared t raw ok⟩
+
+#print axioms prepared
+#print axioms release
+end
+end No.GoldSpineDispatch.Sequence

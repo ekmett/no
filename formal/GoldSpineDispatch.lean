@@ -1,5 +1,6 @@
 import GoldOpenLaw
 import GoldLFSearch
+import LFSequencePlan
 import OpenLawCaller
 import OpenLawComparison
 
@@ -26,6 +27,8 @@ structure PermutationPlan (snap : Snapshot) where
 
 inductive Route where
   | file (path : String) (bytes : ByteArray)
+  | sequence {source path : String} (t : LFSequencePlan.Target source path)
+  | unsupportedSequence
   | prior {snap : Snapshot} (t : ModuleApplications.Target snap)
       (built : ModuleApplications.target snap = some t)
   | laws {snap : Snapshot} (p : GoldOpenLaw.Plan snap)
@@ -35,8 +38,24 @@ inductive Route where
   | direct
   | missing
 
+def sequenceClaim :=
+  "proof of simultaneous LF inhabitation in source order relative to the declared globals"
+
+def unsupported := "unsupported or oversized LF binding sequence"
+
+-- A recognized sequence owns both outcomes. Its compilation failure
+-- cannot turn into a request to solve just the last binding.
+def chooseFile (path : String) (bytes : ByteArray) : Route :=
+  match GoldSpine.decode bytes with
+  | none => .file path bytes
+  | some source =>
+    match LFSequencePlan.select source path with
+    | none => .file path bytes
+    | some none => .unsupportedSequence
+    | some (some t) => .sequence t
+
 def choose : Source → Route
-  | .file path bytes => .file path bytes
+  | .file path bytes => chooseFile path bytes
   | .modules snap =>
     match hit : OpenLawRoute.decide snap with
     | none => .missing
@@ -58,11 +77,14 @@ def choose : Source → Route
 inductive Claim where
   | existing (claim : GoldModules.Claim)
   | openLaws
+  | sequence
 
 def Route.prepare (hash : Suite) (mode : Mode) :
     Route → Except String (Claim × GoldVerifierInput.Read)
   | .file path bytes =>
     (GoldLFAdmission.prepare hash 256 mode (.file path bytes)).map fun (c,r) => (.existing c,r)
+  | .sequence t => .ok (.sequence,GoldAdmission.prepareReader hash 256 mode t.text)
+  | .unsupportedSequence => .error unsupported
   | .prior t _ => .ok (.existing (GoldModules.classify t),GoldAdmission.prepareReader hash 256 mode t.text)
   | .laws p => .ok (.openLaws,p.reader hash mode)
   | .comparison p => .ok (.openLaws,GoldAdmission.prepareReader hash 256 mode p.target.text)
@@ -88,6 +110,9 @@ def Comparison.assignment {snap : Snapshot} (p : Comparison snap) :=
 def PermutationPlan.assignment {snap : Snapshot} (p : PermutationPlan snap) :=
   GoldSpineDispatch.assignment p.target.project (fun _ => p.target.solve)
 
+def sequenceAssignment {source path : String} (t : LFSequencePlan.Target source path) :=
+  assignment t.project (fun _ => t.solve)
+
 private def writeRecord (hash : Suite) (mode : Mode) (text : String) :
     Except String (List Nat) → Except String Job
   | .error reason => .error reason
@@ -97,6 +122,8 @@ def Route.writer (hash : Suite) (mode : Mode) :
     Route → Option ByteArray → Except String Job
   | .file path bytes,none => GoldLFSearch.writer hash mode (.file path bytes)
   | .file path bytes,some graph => GoldLFAdmission.writer hash 256 mode (.file path bytes) graph
+  | .sequence t,graph => writeRecord hash mode t.text (sequenceAssignment t graph)
+  | .unsupportedSequence,_ => .error unsupported
   | .prior t built,none =>
     match ModuleSearch.solveAt t built with
     | .error reason => .error reason.message
@@ -113,13 +140,17 @@ def Route.writer (hash : Suite) (mode : Mode) :
   | .missing,none => .error RefinedSourceSolve.Failure.unsupported.message
   | .missing,some _ => .error invalidGraph
 
+private def noticeFor (mode : Mode) (claim : String) :=
+  let label := match mode with | .plain => "plain" | .padded => "padded"
+  some s!"wrote experimental {label} {claim}. Proofs can disclose witness data.\n"
+
 def Route.notice (mode : Mode) : Route → Option String
-  | .laws _ | .comparison _ | .permutation _ =>
-    let label := match mode with | .plain => "plain" | .padded => "padded"
-    some s!"wrote experimental {label} {GoldOpenLaw.claim}. Proofs can disclose witness data.\n"
+  | .laws _ | .comparison _ | .permutation _ => noticeFor mode GoldOpenLaw.claim
+  | .sequence _ => noticeFor mode sequenceClaim
   | _ => none
 
 def Route.stop : Route → Option String
+  | .unsupportedSequence => some unsupported
   | .direct => some OpenLawRoute.determined
   | .conflict => some OpenLaw.Related.inconsistent
   | _ => none

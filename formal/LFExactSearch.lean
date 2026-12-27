@@ -36,10 +36,25 @@ inductive Step where
   | done (cover : List Row)
   | next (tasks : List Task)
 
-def advance (n : Nat) : Task → Step
+-- With an extra terminal check, even equal columns can describe
+-- different proposals. Charge for each replay, including failures.
+structure Replay where
+  cost : Nat
+  accept : List Row → Bool
+
+def Replay.charge (r : Replay) : Task → Nat
+  | .split b => if b.cols.isEmpty then r.cost else 0
+  | .choose .. => 0
+
+def advance (n : Nat) (task : Task) (replay : Option Replay := none) : Step :=
+  match task with
   | .split b =>
-    if b.cols.isEmpty then .done b.picked
-    else .next [.choose b (options n (pivot n b.cols b.rows) b.rows)]
+    if b.cols.isEmpty then
+      if replay.all (fun r => r.accept b.picked) then .done b.picked else .next []
+    else
+      let k := pivot n b.cols b.rows
+      let rs := if replay.isSome then (candidates n k b.rows).map Prod.snd else options n k b.rows
+      .next [.choose b rs]
   | .choose _ [] => .next []
   | .choose b (r::rs) =>
     let next := Task.split (b.take n r)
@@ -58,15 +73,16 @@ def price : Task → Nat
 -- answer is possible only after all pending alternatives are gone.
 abbrev Report := Option (Option (List Row) × Nat)
 
-def walk (n : Nat) : Nat → Nat → List Task → Report
+def walk (n steps fuel : Nat) (tasks : List Task) (replay : Option Replay := none) : Report :=
+  match steps,fuel,tasks with
   | _,fuel,[] => some (none,fuel)
   | 0,_,_::_ => none
   | steps+1,fuel,t::ts =>
-    let cost := price t
+    let cost := price t + (replay.map (·.charge t)).getD 0
     if cost ≤ fuel then
-      match advance n t with
+      match advance n t replay with
       | .done xs => some (some xs,fuel-cost)
-      | .next next => walk n steps (fuel-cost) (next ++ ts)
+      | .next next => walk n steps (fuel-cost) (next ++ ts) replay
     else none
 
 abbrev Ports := List (List (List Nat))

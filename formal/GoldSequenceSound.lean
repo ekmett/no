@@ -1,0 +1,215 @@
+import GoldSpineDispatchSound
+import LFSequencePlanSound
+import ChoiceReady
+
+/- A single public file fixes the ordered obligations and the arithmetic
+   plan. A graph can supply the assignment only to the proof writer. -/
+namespace No.GoldSpineDispatch.Sequence
+set_option autoImplicit false
+open GoldProtocol (Mode)
+open NativeFri (Suite)
+open Encoding (Bytes)
+open GoldFinish (Observer)
+open NativeWorld (hashes)
+open GoldWriterInput (Job)
+
+variable {source path : String} {input graph : ByteArray}
+    (t : LFSequencePlan.Target source path) (raw : GoldSpine.decode input = some source)
+    {request : Option ByteArray} {ws : List Nat}
+    {mode : Mode} {hash : Suite} {job : Job} {tape proof : Bytes}
+
+theorem sequence_file {source path : String} {input : ByteArray}
+    (t : LFSequencePlan.Target source path) (raw : GoldSpine.decode input = some source) :
+    choose (.file path input) = .sequence t := by
+  have selected : LFSequencePlan.select source path = some (some t) :=
+    Option.join_eq_some_iff.mp t.chosen
+  simp only [choose,chooseFile,raw,selected]
+
+#print axioms sequence_file
+
+theorem graph_iff :
+    sequenceAssignment t (some graph) = .ok ws ↔
+      ∃ dag, GoldSpine.Original graph dag ∧ t.project dag = some ws :=
+  assignment_graph_iff t.project (fun _ => t.solve)
+
+theorem checked (ok : sequenceAssignment t request = .ok ws) :
+    Record.check t.tape ws = true := by
+  cases request with
+  | none => exact t.solved ok
+  | some graph =>
+    obtain ⟨_,_,hit⟩ := (graph_iff t).mp ok
+    exact t.projected hit
+
+theorem native (mode : Mode) :
+    ∃ r, GoldAdmission.select mode t.text = some r ∧ r.lowered = false := by
+  have decoded := t.decoded
+  rw [t.rendered,t.layout] at decoded ⊢
+  exact ChoiceRelation.native t.built decoded mode
+
+-- Infeasibility here concerns the compiled choices. An LF term
+-- outside those choices may still inhabit the same declared goal.
+abbrev Feasible := ∃ xs, Record.check t.tape xs = true
+
+theorem admitted_iff (r : GoldAdmission.Route mode t.text) :
+    (∃ xs, Record.check r.plan xs = true) ↔ Feasible t := by
+  rw [← r.exact,Option.some.inj (r.parsed.symm.trans t.decoded)]
+
+theorem meaning (valid : Feasible t) : LFSequencePlan.Established t.s := by
+  obtain ⟨_,ok⟩ := valid
+  exact t.sound ok
+
+-- A sequence verdict identifies the exact bounded source. The private
+-- assignment and the proof bytes play no role in selecting the claim.
+theorem report_iff {s : GoldLFAdmission.Source} {file : GoldVerifierInput.Read}
+    (hash : Suite) (mode : Mode) :
+    (choose s).prepare hash mode = .ok (.sequence,file) ↔
+      ∃ source path input, ∃ t : LFSequencePlan.Target source path,
+        s = .file path input ∧ GoldSpine.Original input source ∧
+          file = GoldAdmission.prepareReader hash 256 mode t.text := by
+  constructor
+  · intro ok
+    by_cases old : Previous s
+    · rw [reader_unchanged hash mode old] at ok
+      cases h : GoldLFAdmission.prepare hash 256 mode s <;> simp [h,Except.map] at ok
+    cases s with
+    | modules snap =>
+      rw [choose] at ok
+      repeat' first | split at ok | simp [Route.prepare] at ok
+    | file path bytes =>
+      cases got : GoldSpine.decode bytes with
+      | none => exact (old (by simp [Previous,got])).elim
+      | some source =>
+        cases selected : LFSequencePlan.select source path with
+        | none => exact (old (by simp [Previous,got,selected])).elim
+        | some result =>
+          simp only [choose,chooseFile,got,selected] at ok
+          cases result with
+          | none => simp [Route.prepare] at ok
+          | some t =>
+            simp only [Route.prepare] at ok
+            exact ⟨source,path,bytes,t,rfl,GoldSpine.decode_iff.mp got,
+              (Prod.mk.inj (Except.ok.inj ok)).2.symm⟩
+  · rintro ⟨source,path,bytes,t,rfl,original,rfl⟩
+    rw [sequence_file t (GoldSpine.decode_iff.mpr original)]; rfl
+
+#print axioms report_iff
+
+include raw
+
+theorem reader (hash : Suite) (mode : Mode) :
+    (choose (.file path input)).prepare hash mode =
+      .ok (.sequence,GoldAdmission.prepareReader hash 256 mode t.text) := by
+  rw [sequence_file t raw]
+  rfl
+
+theorem writer_eq (ok : sequenceAssignment t request = .ok ws) (hash : Suite) (mode : Mode) :
+    (choose (.file path input)).writer hash mode request =
+      GoldAdmission.prepareWriter hash 256 mode t.text.toUTF8 (GoldValues.encode ws) := by
+  rw [sequence_file t raw,Route.writer,ok]
+  rfl
+
+theorem refusal {why : String} (miss : sequenceAssignment t request = .error why)
+    (hash : Suite) (mode : Mode) :
+    (choose (.file path input)).writer hash mode request = .error why := by
+  rw [sequence_file t raw,Route.writer,miss]
+  rfl
+
+theorem ready_iff (hash : Suite) (mode : Mode) (request : Option ByteArray) :
+    (∃ j, (choose (.file path input)).writer hash mode request = .ok j) ↔
+      ∃ xs, sequenceAssignment t request = .ok xs := by
+  cases hit : sequenceAssignment t request with
+  | error why => rw [refusal t raw hit]; simp
+  | ok xs =>
+    rw [writer_eq t raw hit]
+    have decoded := t.decoded
+    have valid := checked t hit
+    rw [t.rendered,t.layout] at decoded ⊢
+    rw [t.layout] at valid
+    exact iff_of_true (ChoiceRelation.ready t.built decoded valid hash mode) ⟨_,rfl⟩
+
+theorem graph_ready (hash : Suite) (mode : Mode) (graph : ByteArray) :
+    (∃ j, (choose (.file path input)).writer hash mode (some graph) = .ok j) ↔
+      ∃ xs dag, GoldSpine.Original graph dag ∧ ∃ roots,
+        LFSequencePlan.authenticate t.s dag = some roots ∧ Record.check t.tape xs = true ∧
+          t.decode xs = some (roots.map LFRelative.Sequence.Root.term) := by
+  simp only [ready_iff t raw,graph_iff,t.project_iff]
+
+theorem search_ready (hash : Suite) (mode : Mode) :
+    (∃ j, (choose (.file path input)).writer hash mode none = .ok j) ↔
+      ∃ xs, t.solve = .ok xs :=
+  ready_iff t raw hash mode none
+
+theorem no_job (no : ¬Feasible t) (hash : Suite) (mode : Mode) (request : Option ByteArray) :
+    ∃ why, (choose (.file path input)).writer hash mode request = .error why := by
+  cases hit : sequenceAssignment t request with
+  | ok ws => exact (no ⟨ws,checked t hit⟩).elim
+  | error why => exact ⟨why,refusal t raw hit hash mode⟩
+
+include t in
+theorem verified (law : NativeJoint.Xof hash)
+    (ready : (choose (.file path input)).writer hash mode request = .ok job)
+    (issued : GoldWriterInput.run job tape = some proof) :
+    ∃ r, (choose (.file path input)).prepare hash mode = .ok (.sequence,r) ∧
+      r.run proof = true := by
+  obtain ⟨_,ok⟩ := (ready_iff t raw hash mode request).mp ⟨job,ready⟩
+  rw [writer_eq t raw ok] at ready
+  obtain ⟨_,same,pass⟩ := GoldAdmission.verified law ready issued
+  rw [Utf8.roundtrip] at same
+  cases Option.some.inj same
+  exact ⟨_,reader t raw hash mode,pass⟩
+
+#print axioms graph_iff
+#print axioms checked
+#print axioms native
+#print axioms admitted_iff
+#print axioms meaning
+#print axioms reader
+#print axioms ready_iff
+#print axioms graph_ready
+#print axioms search_ready
+#print axioms no_job
+#print axioms verified
+
+theorem reports {claim : Prop} (valid : Feasible t → claim)
+    (mode : Mode) (obs : Observer) :
+    GoldSpine.ObserverBound (GoldSpine.monitorPlan (some t.text) mode obs) (fun ω =>
+      ∃ b ∈ obs.value (hashes ω), ∃ c r,
+        (choose (.file path input)).prepare (hashes ω) mode = .ok (c,r) ∧
+          r.run b = true ∧ ¬ (c = .sequence ∧ claim)) := by
+  obtain ⟨route,hit,unchanged⟩ := native t mode
+  have bound := GoldSpine.soundPlan (some t.text) mode obs (claim:=claim)
+    (fun h b => (GoldAdmission.prepareReader h 256 mode t.text).run b) (by
+      intro h b pass
+      dsimp only at pass
+      rw [GoldAdmission.reader_eq hit,route.native unchanged] at pass
+      exact ⟨_,rfl,pass⟩)
+    (by
+      intro text e
+      cases e
+      refine ⟨route.plan,?_,fun ok => valid ((admitted_iff t route).mp ok)⟩
+      have decoded := route.decoded
+      rw [route.native unchanged] at decoded
+      exact decoded)
+  refine ⟨bound.1,Nat.le_trans (Nat.mul_le_mul_left _ (Distance.mono ?_)) bound.2⟩
+  rintro ω _ ⟨b,issued,c,r,ready,pass,bad⟩
+  rw [reader t raw] at ready
+  obtain ⟨rfl,rfl⟩ := Prod.mk.inj (Except.ok.inj ready)
+  exact ⟨⟨b,issued,pass⟩,fun ok => bad ⟨rfl,ok⟩⟩
+
+theorem accepted (mode : Mode) (obs : Observer) :
+    GoldSpine.ObserverBound (GoldSpine.monitorPlan (some t.text) mode obs) (fun ω =>
+      ∃ b ∈ obs.value (hashes ω), ∃ c r,
+        (choose (.file path input)).prepare (hashes ω) mode = .ok (c,r) ∧
+          r.run b = true ∧ ¬ (c = .sequence ∧ LFSequencePlan.Established t.s)) :=
+  reports t raw (meaning t) mode obs
+
+theorem unsatisfiable (no : ¬Feasible t) (mode : Mode) (obs : Observer) :
+    GoldSpine.ObserverBound (GoldSpine.monitorPlan (some t.text) mode obs) (fun ω =>
+      ∃ b ∈ obs.value (hashes ω), ∃ c r,
+        (choose (.file path input)).prepare (hashes ω) mode = .ok (c,r) ∧ r.run b = true) := by
+  simpa using reports t raw (claim:=False) no mode obs
+
+#print axioms reports
+#print axioms accepted
+#print axioms unsatisfiable
+end No.GoldSpineDispatch.Sequence

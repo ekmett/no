@@ -1240,6 +1240,40 @@ budget, including when several references unfold the same definition.
 An exhausted attempt stops. Declaration formation and literal product
 arguments still use the original formation check.
 
+#### One source plan for several goals
+
+The [sequence planner](LFSequencePlan.lean) accepts a prefix of checked
+opaque declarations followed by at least two consecutive goals. It
+checks every declaration, including unused ones. A goal can mention a
+nominal sort, a saturated family applied to global names of the required
+nominal sorts, or a nondependent product of supported types.
+
+A [row](LFSequenceRows.lean) offers terms at the current source position.
+It can use a declared name, a one-argument application to a name of
+exactly the declared domain, or its one-binder eta form. The latter
+two forms require a nondependent arrow with a nonproduct result.
+Earlier answers are available by name. A condition can require the
+selected body of an earlier name to be a particular family argument.
+One selector serves all occurrences of that name. The arithmetic plan
+contains local equalities and their auxiliary positions, without a
+table of complete answers. Publication runs no witness search.
+
+[`Target.answers`](LFSequencePlanSound.lean) recovers one ordered list
+of checked terms from any accepted record. [`Answers.binding`](LFSequenceRowsSound.lean)
+gives typing and empty residual usage in the signature containing
+exactly the preceding bodies. [`Target.supplied`](LFSequencePlanSound.lean)
+also authenticates a projected graph and identifies **every** decoded
+term with its submitted root. Selecting `lift token` and selecting
+`mx px` remain distinct even if the former unfolds to the latter.
+
+Completeness is relative to these rows and constraints. For instance,
+an equality through multiple earlier definitions can pass clear
+checking but fall outside a direct body match. A projection refusal
+says nothing about other callers. A bounded search miss gives no proof
+of absence. Even inconsistency of the finite plan only excludes its
+represented choices. A source or forced row may already determine
+a witness.
+
 Single-goal sources
 keep their original interpretation, including refusals. The following
 absence and model tests apply to that single-goal judgment.

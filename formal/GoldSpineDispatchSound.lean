@@ -35,10 +35,41 @@ theorem direct (v : OpenLawRoute.Selected snap) (no : v.target = none) :
   split <;> rename_i hit <;> cases hit.symm.trans no
   rfl
 
--- Include unsupported inputs as well as every earlier target.
+-- Ordinary files use the same admission, writer and failure paths as
+-- before. Once the source selects a sequence, even refusal is final.
 def Previous : Source → Prop
-  | .file .. => True
+  | .file path input =>
+    ∀ source, GoldSpine.decode input = some source → LFSequencePlan.select source path = none
   | .modules snap => OpenLawRoute.decide snap = none ∨ (ModuleApplications.target snap).isSome
+
+theorem previous_iff {path source : String} {input : ByteArray}
+    (raw : GoldSpine.decode input = some source) :
+    Previous (.file path input) ↔
+      ¬∃ code sch, Literate.source path source = .ok code ∧
+        LFRelative.Sequence.parse code = some sch := by
+  simp only [Previous,raw,Option.some.injEq,forall_eq']
+  exact LFSequencePlan.select_none
+
+theorem previous_file {path : String} {input : ByteArray} (old : Previous (.file path input)) :
+    choose (.file path input) = .file path input := by
+  rw [Previous] at old
+  rw [choose,chooseFile]
+  cases hit : GoldSpine.decode input with
+  | none => rfl
+  | some source => simp only [old source hit]
+
+theorem sequence_refused {source path : String} {input : ByteArray}
+    (raw : GoldSpine.decode input = some source) (miss : LFSequencePlan.select source path = some none)
+    (request : Option ByteArray) :
+    let r := choose (.file path input)
+    r.stop = some unsupported ∧ r.prepare hash mode = .error unsupported ∧
+      r.writer hash mode request = .error unsupported := by
+  simp only [choose,chooseFile,raw,miss]
+  exact ⟨rfl,rfl,rfl⟩
+
+#print axioms previous_iff
+#print axioms previous_file
+#print axioms sequence_refused
 
 theorem previous {t : ModuleApplications.Target snap}
     (built : ModuleApplications.target snap = some t) : Previous (.modules snap) := by
@@ -58,7 +89,7 @@ theorem reader_unchanged (old : Previous s) :
     (choose s).prepare hash mode =
       (GoldLFAdmission.prepare hash 256 mode s).map fun (c,r) => (.existing c,r) := by
   cases s with
-  | file => rfl
+  | file => rw [previous_file old]; rfl
   | modules snap =>
     cases built : ModuleApplications.target snap with
     | none => rw [missing old built,GoldLFAdmission.prepare,GoldLFAdmission.compile,built]; rfl
@@ -67,7 +98,7 @@ theorem reader_unchanged (old : Previous s) :
 theorem graph_unchanged (old : Previous s) (graph : ByteArray) :
     (choose s).writer hash mode (some graph) = GoldLFAdmission.writer hash 256 mode s graph := by
   cases s with
-  | file => rfl
+  | file => rw [previous_file old]; rfl
   | modules snap =>
     rw [GoldLFAdmission.writer,GoldLFAdmission.project,GoldModulesWriter.project]
     cases built : ModuleApplications.target snap with
@@ -85,7 +116,7 @@ theorem graph_unchanged (old : Previous s) (graph : ByteArray) :
 theorem search_unchanged (old : Previous s) :
     (choose s).writer hash mode none = GoldLFSearch.writer hash mode s := by
   cases s with
-  | file => rfl
+  | file => rw [previous_file old]; rfl
   | modules snap =>
     cases built : ModuleApplications.target snap with
     | none => rw [missing old built,GoldLFSearch.writer,ModuleSearch.solve,Option.attach_eq_none_iff.mpr built]; rfl
@@ -93,7 +124,7 @@ theorem search_unchanged (old : Previous s) :
 
 theorem notice_unchanged (old : Previous s) : (choose s).notice mode = none := by
   cases s with
-  | file => rfl
+  | file => rw [previous_file old]; rfl
   | modules snap =>
     cases built : ModuleApplications.target snap with
     | none => rw [missing old built]; rfl
@@ -190,7 +221,15 @@ theorem report_iff {reader : GoldVerifierInput.Read} :
     · rw [reader_unchanged hash mode old] at ready
       cases h : GoldLFAdmission.prepare hash 256 mode s <;> simp [h,Except.map] at ready
     cases s with
-    | file => exact (old trivial).elim
+    | file path bytes =>
+      cases raw : GoldSpine.decode bytes with
+      | none => exact (old (by simp [Previous,raw])).elim
+      | some source =>
+        cases hit : LFSequencePlan.select source path with
+        | none => exact (old (by simp [Previous,raw,hit])).elim
+        | some result =>
+          simp only [choose,chooseFile,raw,hit] at ready
+          cases result <;> simp [Route.prepare] at ready
     | modules snap =>
       refine ⟨snap,rfl,?_⟩
       cases hit : OpenLawRoute.decide snap with

@@ -162,3 +162,47 @@ theorem tokens_inj {a b : Surface} (va : a.valid) (vb : b.valid) (h : a.tokens =
 #print axioms parse_iff
 #print axioms tokens_inj
 end No.LFRelative.Readback.Surface
+
+namespace No.LFRelative.Readback
+set_option autoImplicit false
+open Explicit (Raw)
+
+-- A fresh lexical lookup. Bound names use the nearest binder, while
+-- free names use the source list directly, independent of writer slots.
+def lookup (s : Source) (ctx : List Shape) (name : String) : Option (Raw × Shape) :=
+  match ((List.range ctx.length).reverse.map binder).idxOf? name with
+  | some i => return (.var i,← ctx[i]?)
+  | none => do
+    let g ← s.symbols.lookup name
+    return (g.head,← shape g.ty g.binders)
+
+def asTerm (want : Option Shape) (e : Raw) (actual : Shape) :=
+  if compatible want actual then some (e,actual) else none
+
+-- Accept exactly the printed sequence of explicit and hidden operands.
+-- Nothing is synthesized at a missing application or a missing lambda.
+def Surface.interpret (s : Source) :
+    List Shape → Option Shape → Surface → Option (Raw × Shape)
+  | ctx,want,.name n => do
+    let (t,ty) ← lookup s ctx n
+    asTerm want t ty
+  | ctx,want,.app hidden f x => do
+    let (fn,.pi marked dom cod) ← interpret s ctx none f | failure
+    guard (marked = hidden)
+    let (arg,_) ← interpret s ctx (some dom) x
+    asTerm want (.app fn arg) cod
+  | ctx,some (.pi hidden dom cod),.lam n body => do
+    guard (n = binder ctx.length)
+    let (inner,_) ← interpret s (dom::ctx) (some cod) body
+    return (.lam inner,.pi hidden dom cod)
+  | _,_,.lam .. => none
+
+def readProof (s : Source) (out : String) : Option Raw := do
+  let name :: "=" :: rest := LFSyntax.tokens out | failure
+  guard (name = s.name ∧ rest.getLast? = some ";")
+  let syntaxTree ← Surface.parse rest.dropLast
+  let goal ← goalShape s
+  return (← syntaxTree.interpret s [] (some goal)).1
+
+#print axioms readProof
+end No.LFRelative.Readback

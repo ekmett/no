@@ -85,13 +85,14 @@ private def post (g : Graph ns ts) (e : Arc ns ts) :=
 private def graph (ns : List Nat) (ts : List Observation) : Option (Graph ns ts) :=
   ts.attach.foldlM (init := ∅) fun g ⟨t,mem⟩ => do
     have eq : EqualAt ns ts t.left t.right := fun _ ok => ok.2 t mem
-    let l ← classify t.left.labels
-    let r ← classify t.right.labels
-    match l,r with
-    | .constant c same,_ => return post g (pin eq c same)
-    | _,.constant c same => return post g (pin eq.symm c same)
-    | .unique u hu,.unique v hv =>
+    -- A constant side pins the opposite label, regardless of how many
+    -- positions there carry that label. No inverse is needed for a pin.
+    match classify t.left.labels, classify t.right.labels with
+    | some (.constant c same),_ => return post g (pin eq c same)
+    | _,some (.constant c same) => return post g (pin eq.symm c same)
+    | some (.unique u hu),some (.unique v hv) =>
       return post (post g (link eq v hv)) (link eq.symm u hu)
+    | _,_ => failure
 
 -- Each trial is independent. In particular, an earlier component's
 -- chosen values are never hypotheses in a later refutation.
@@ -201,14 +202,16 @@ private def search (g : Graph ns ts) (fuel : Nat) :
     else component g done row left (List.range root.val.1)
       (fun _ ok => options ok.1 (List.mem_zipIdx_iff_getElem?.mp root.property))
 
+def checked (ns : List Nat) (ts : List Observation) (js : List Nat) : Outcome ns ts :=
+  let picks := js.toArray
+  if ok : inRange ns js && ts.all (agrees picks) then
+    .found js (by simpa [Valid,picks,List.all_eq_true,range_iff,agrees_iff] using ok)
+  else .failed
+
 private def finish (ns : List Nat) (ts : List Observation) (done : Picks) : Outcome ns ts :=
   match (List.range ns.length).mapM (fun i => done[i]?) with
   | none => .failed
-  | some js =>
-    let picks := js.toArray
-    if ok : inRange ns js && ts.all (agrees picks) then
-      .found js (by simpa [Valid,picks,List.all_eq_true,range_iff,agrees_iff] using ok)
-    else .failed
+  | some js => checked ns ts js
 
 end Propagation
 open Propagation
@@ -219,12 +222,13 @@ open Propagation
 -- pays for the constant scan, zip, inverse insert, inverse check, array
 -- conversion and replay. Search debits the remaining fuel per job,
 -- carrying the balance through every failed trial.
-def solve (ns : List Nat) (ts : List Observation) (fuel : Nat := 1000000) : Outcome ns ts :=
+def solveWith (ns : List Nat) (ts : List Observation) (fuel : Nat)
+    (fallback : Nat → Outcome ns ts) : Outcome ns ts :=
   if preflight ns ts then
     let work := 3 * ns.length + ns.sum + 2 * ts.length + 6 * budget ns ts
     if work ≤ fuel then
       match graph ns ts with
-      | none => .unsupported
+      | none => fallback (fuel - work)
       | some g =>
         match search g (fuel - work) with
         | .error (.conflict _ no) => .impossible no
@@ -233,6 +237,9 @@ def solve (ns : List Nat) (ts : List Observation) (fuel : Nat := 1000000) : Outc
         | .ok (done,_) => finish ns ts done
     else .exhausted
   else .unsupported
+
+def solve (ns : List Nat) (ts : List Observation) (fuel : Nat := 1000000) : Outcome ns ts :=
+  solveWith ns ts fuel fun _ => .unsupported
 
 #print axioms solve
 end No.ChoiceRelation

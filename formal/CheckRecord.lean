@@ -5,6 +5,7 @@ import ClosedDispatch
 import ModuleFiles
 import SubjectTagSource
 import LFRelativeDiagnostic
+import LFSequenceCaller
 import ModuleProof
 import ModuleSearch
 import Literate
@@ -382,14 +383,24 @@ private def lawValues (v : ServiceCommands) (dag : Option String) : IO UInt32 :=
   if v.plan.isNone then return ← reject v.diagnostic
   writeSpine id (v.values (← dag.mapM read))
 
+-- Choose the public statement before reading a private input.
+private def fileSpine (path raw : String) (single : Unit → IO UInt32)
+    (many : No.LFSequencePlan.Target raw path → IO UInt32) : IO UInt32 :=
+  match No.LFSequencePlan.select raw path with
+  | none => single ()
+  | some none => reject "unsupported LF sequence source or plan limit exceeded"
+  | some (some t) => many t
+
 -- A supplied graph must project the actual caller, even when a
 -- different caller would satisfy the same observations.
 private def spineValues : List String → IO UInt32
   | [source] => do
     match ← No.EventText.ModuleFiles.readSpine source with
     | .inl raw =>
-      writeSpine (No.LFRelativeDiagnostic.Failure.message No.LFRelativeSearch.Failure.message)
-        (No.LFRelativeDiagnostic.values source raw)
+      fileSpine source raw
+        (fun _ => writeSpine (No.LFRelativeDiagnostic.Failure.message No.LFRelativeSearch.Failure.message)
+          (No.LFRelativeDiagnostic.values source raw))
+        (fun t => writeSpine id (t.values none))
     | .inr snap =>
       moduleSpine snap No.RefinedSourceSolve.Failure.unsupported.message
         (fun t built => writeSpine No.RefinedSourceSolve.Failure.message
@@ -398,7 +409,10 @@ private def spineValues : List String → IO UInt32
   | [dag,source] => do
     let miss := "rejected linear application assignment"
     match ← No.EventText.ModuleFiles.readSpine source with
-    | .inl raw => output (No.LFRelativeRoute.valuesFile (← read dag) source raw) miss IO.print
+    | .inl raw =>
+      fileSpine source raw
+        (fun _ => do output (No.LFRelativeRoute.valuesFile (← read dag) source raw) miss IO.print)
+        (fun t => do writeSpine id (t.values (some (← read dag))))
     | .inr snap =>
       moduleSpine snap miss
         (fun t _ => do output (t.record (← read dag)) miss IO.print)
@@ -414,14 +428,17 @@ private def spineProof (args : List String) : IO UInt32 := do
   let load := fun path => No.EventText.ModuleFiles.bounded path (2^20)
   match ← No.EventText.ModuleFiles.readSpine source with
   | .inl raw =>
-    match record with
-    | none =>
-      writeSpine (No.LFRelativeDiagnostic.Failure.message No.LFRelativeProof.Failure.message)
-        (No.LFRelativeDiagnostic.proof source raw)
-    | some file =>
-      match No.LFRelativeProof.prepare source raw with
-      | .error reason => reject reason.message
-      | .ok showRecord => writeSpine No.LFRelativeProof.Failure.message (showRecord (← load file))
+    fileSpine source raw
+      (fun _ =>
+        match record with
+        | none =>
+          writeSpine (No.LFRelativeDiagnostic.Failure.message No.LFRelativeProof.Failure.message)
+            (No.LFRelativeDiagnostic.proof source raw)
+        | some file =>
+          match No.LFRelativeProof.prepare source raw with
+          | .error reason => reject reason.message
+          | .ok showRecord => do writeSpine No.LFRelativeProof.Failure.message (showRecord (← load file)))
+      (fun t => do writeSpine id (t.proof (← record.mapM load)))
   | .inr snap =>
     let write := writeSpine No.ModuleProof.Failure.message
     moduleSpine snap (No.ModuleProof.Failure.source .unsupported).message
@@ -444,7 +461,10 @@ private def linkSpine (args : List String) : IO UInt32 := do
     let ok := link (← read tape) (← read record) (← graph.mapM read)
     verdict ok "accept spine link" miss
   match ← No.EventText.ModuleFiles.readSpine source with
-  | .inl raw => verify fun p r g => No.LFRelativeRoute.linkFile source raw p r g
+  | .inl raw =>
+    fileSpine source raw
+      (fun _ => verify fun p r g => No.LFRelativeRoute.linkFile source raw p r g)
+      (fun t => verify t.link)
   | .inr snap =>
     moduleSpine snap miss
       (fun t _ => verify fun p r g => t.link p r g == some true)
@@ -526,7 +546,10 @@ private def commands : List Command := [
     let [source] := args | return 2
     let miss := "invalid linear application source or plan"
     match ← No.EventText.ModuleFiles.readSpine source with
-    | .inl raw => output (No.LFRelativeRoute.planFile source raw) miss IO.print
+    | .inl raw =>
+      fileSpine source raw
+        (fun _ => output (No.LFRelativeRoute.planFile source raw) miss IO.print)
+        (fun t => do IO.print t.text; return 0)
     | .inr snap =>
       moduleSpine snap miss
         (fun t _ => do IO.print t.text; return 0)
