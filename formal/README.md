@@ -1257,11 +1257,25 @@ arguments still use the original formation check.
 
 #### One source plan for several goals
 
-The [sequence planner](LFSequencePlan.lean) accepts a prefix of checked
-opaque declarations followed by at least two consecutive goals. It
-checks every declaration, including unused ones. A goal can mention a
-nominal sort, a saturated family applied to global names of the required
-nominal sorts, or a nondependent product of supported types.
+The [sequence planner](LFSequencePlan.lean) gives each `%synth` binding
+a row, followed by one row for each ground typed `%query` in encounter
+order. Repeated queries have separate rows. All rows use the same
+assignment to the bindings.
+
+The bindings must occupy consecutive declaration slots. A query takes
+no declaration slot, so it can appear between bindings. Without queries,
+the sequence planner requires at least two bindings at the end of the
+file. With queries, the file may have no bindings at all, or it may
+have opaque declarations before and after the binding block.
+
+Each binding sees only the declarations before it. Each query sees the
+completed signature, including any trailing declarations. A query proof
+adds no name or body. The planner checks formation even for unused
+declarations. Supported binding types include nominal sorts, saturated
+families indexed by names of the required sorts and nondependent
+products of supported types. The
+[terminal ground query example](../proof/lean/README.md#terminal-ground-queries)
+shows two queries constraining a single choice.
 
 A [row](LFSequenceRows.lean) offers a visible name, a single
 application of one visible name to another, or a one-binder eta
@@ -1275,11 +1289,12 @@ lambda. That declaration identifies the index. The original term
 stays in its own row.
 
 The plan stores local equalities and their auxiliary positions,
-without a table of complete answers. Publication runs no witness
-search. Formation and candidate discovery share the relative work
-allowance. The total number of selector positions is at most 4,095.
-Auxiliaries, arithmetic and the public source frame all have to fit
-the final limits of 4,096 slots and 16,384 gates.
+without a table of complete answers. Only the binding block supplies
+definitions for index conversion. Publication runs no witness search.
+Formation and candidate discovery share the relative work allowance.
+Bindings and queries together have at most 4,095 rows. Auxiliaries,
+arithmetic and the public source frame all have to fit the final limits
+of 4,096 slots and 16,384 gates.
 
 The compiler selects the wider table when public capacity permits.
 Otherwise it retains the direct choices, which require exact argument
@@ -1291,23 +1306,28 @@ choices move its ordinals. Regenerate records and proofs if the
 public plan changes.
 
 [`Target.answers`](LFSequencePlanSound.lean) recovers one ordered list
-of checked terms from any accepted record. [`Answers.binding`](LFSequenceRowsSound.lean)
-gives typing and empty residual usage in the signature containing
-exactly the preceding bodies. [`Target.supplied`](LFSequencePlanSound.lean)
-also authenticates a projected graph and identifies **every** decoded
-term with its submitted root. Selecting `lift token` and selecting
-`mx px` remain distinct even if the former unfolds to the latter.
+of checked terms from any accepted record.
+[`Answers.binding` and `Answers.query`](LFSequenceRowsSound.lean)
+give typing and empty residual usage at the corresponding declaration
+prefix or the completed signature. The [caller](LFSequenceCaller.lean)
+reads back each assignment in that prefix, then each `%check` with the
+original query goal and the selected proof.
+[`Target.supplied`](LFSequencePlanSound.lean) authenticates a projected
+graph and identifies **every** decoded term
+with its submitted root. Selecting `lift token` and selecting `mx px`
+remain distinct even if the former unfolds to the latter.
 
-Completeness is relative to these rows and constraints. For instance,
-clear checking can use nested calls and lambda operands that a
-row does not offer. A projection refusal says nothing about other
-callers. A bounded search miss gives no proof of absence. Even
-inconsistency of the finite plan only excludes its represented choices.
-A source or forced row may already determine a witness.
+Completeness is relative to these rows and constraints. Open queries,
+arithmetic queries and `%query all` are outside this fragment. A graph
+can pass `--verify-relative` yet use a proof term that no row offers,
+such as a nested proof application. A projection refusal says nothing
+about other callers. A bounded search miss gives no proof of absence.
+Even inconsistency of the finite plan only excludes its represented
+choices. A source or forced row may already determine a witness.
 
-Single-goal sources
-keep their original interpretation, including refusals. The following
-absence and model tests apply to that single-goal judgment.
+A single `%synth` goal without queries keeps its original interpretation,
+including refusals. The following absence and model tests apply to that
+single-goal judgment.
 
 #### When no relative proof can check
 

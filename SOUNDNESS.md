@@ -1348,18 +1348,21 @@ enters verification. Compilation or selection failure stops the reader
 before it requests proof bytes.
 
 For a single file, the [sequence selector](formal/LFSequencePlan.lean)
-checks for several ordered goals after literate extraction. If it
-recognizes a sequence, a planning failure ends that request. Other
-files keep the earlier routes. The sequence plan includes the original
+recognizes several binding goals or a sequence ending in one or more
+ground typed queries. A query can stand alone. Once the source selects
+this route, a planning failure ends that request. Other files keep the
+earlier routes. The sequence plan includes the original
 UTF-8 source, including prose, and a syntax marker. The compiler checks
 formation of the declarations and registers a finite set of candidates
 for each goal before seeing any graph or proof.
 
 The [sequence bound](formal/GoldSequenceSound.lean) concerns simultaneous
 inhabitation under the declared assumptions. One checked assignment
-determines a list of terms. Each term checks at its original goal with
-empty final linear usage, with exactly the earlier selected bodies
-available for conversion. The verdict leaves those choices open.
+determines the terms for all bindings and queries. Each binding checks
+in its declaration prefix. Each query checks in the completed signature
+with those same bodies available for conversion. Query proofs add no
+definitions. Every term starts and ends with empty linear resources.
+The verdict leaves the terms open.
 If the plan has no satisfying assignment, the observer bound applies
 to acceptance itself. An empty finite search space need not rule out
 an LF term outside the plan.

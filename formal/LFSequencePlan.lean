@@ -18,7 +18,7 @@ structure Target (source path : String) where
   code : String
   loaded : Literate.source path source = .ok code
   s : Schedule
-  parsed : LFRelative.Sequence.bindings code = some s
+  parsed : LFRelative.Sequence.parse code = some s
   problem : Problem s
   compiled : compile s ((source.utf8ByteSize+30)/31 + 2) = some problem
   block : ChoiceRelation.Tape
@@ -32,7 +32,7 @@ structure Target (source path : String) where
 variable {source path code : String} {s : Schedule}
 
 def publish (loaded : Literate.source path source = .ok code)
-    (parsed : LFRelative.Sequence.bindings code = some s) : Option (Target source path) := do
+    (parsed : LFRelative.Sequence.parse code = some s) : Option (Target source path) := do
   if small : source.utf8ByteSize ≤ 262144 then
     let frame := (source.utf8ByteSize+30)/31 + 2
     guard (frame ≤ 4096)
@@ -49,14 +49,14 @@ def select (source path : String) : Option (Option (Target source path)) :=
   match loaded : Literate.source path source with
   | .error _ => none
   | .ok code =>
-    match parsed : LFRelative.Sequence.bindings code with
+    match parsed : LFRelative.Sequence.parse code with
     | none => none
     | some _ => some (publish loaded parsed)
 
 def target (source path : String) := (select source path).join
 
 theorem select_none : select source path = none ↔
-    ¬∃ code s, Literate.source path source = .ok code ∧ LFRelative.Sequence.bindings code = some s := by
+    ¬∃ code s, Literate.source path source = .ok code ∧ LFRelative.Sequence.parse code = some s := by
   unfold select
   split <;> simp_all
   split <;> simp_all

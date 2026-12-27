@@ -4,14 +4,14 @@ import RawDistinct
 import ChoiceImmediate
 import ChoiceLower
 
-/- One finite row per synthesized name. Positions refer to the original
-   schedule. The right endpoint of an equation refers to an earlier
+/- One finite row per synthesized name and terminal query. Positions follow
+   the source schedule. The right endpoint of an equation refers to an earlier
    row, even if several dependents mention the very same occurrence. -/
 namespace No.LFSequencePlan
 set_option autoImplicit false
 open LFRelative (Entry)
 open Explicit (Raw)
-open LFRelative.Sequence (Schedule)
+open LFRelative.Sequence (Schedule Query)
 
 abbrev Requests := List (Nat × Nat)
 
@@ -37,9 +37,10 @@ structure Candidate where
   term : Raw
   needs : Requests
   direct : Bool
+  binding : Bool
 
 def Candidate.label (c : Candidate) : Nat :=
-  match c.term with
+  if !c.binding then 0 else match c.term with
   | .atom k => k
   | _ => 0
 
@@ -72,13 +73,35 @@ def forwardOnly (start : Nat) : Raw → Raw → Bool
   | .pi _ a b,.pi _ x y => forwardOnly start a x && forwardOnly start b y
   | _,_ => true
 
-def offer (rows : Array Entry) (start stop : Nat) (goal t : Raw) : Option Candidate := do
+def offer (rows : Array Entry) (start stop : Nat) (goal t : Raw) (binding : Bool) : Option Candidate := do
   guard (LFRelative.inScope stop t)
   let (ty,domain) ← result rows start stop t
   let asks ← matchType start stop goal ty
   let direct := domain.isEmpty && forwardOnly start goal ty &&
     asks.all (fun (i,j) => asks.lookup i == some j)
-  return ⟨t,domain ++ asks,direct⟩
+  return ⟨t,domain ++ asks,direct,binding⟩
+
+-- A proof position is not a new declaration. All queries have the
+-- same visibility stop and none can be used as a premise.
+structure Site where
+  stop : Nat
+  ty : Raw
+  binding : Bool
+
+def siteAt (ds : Array Entry) (qs : Array Query) (start count i : Nat) : Option Site :=
+  if i < count then return ⟨start+i,(← ds[start+i]?).ty,true⟩
+  else return ⟨ds.size,(← qs[i-count]?).goal,false⟩
+
+-- Only the contiguous binding window provides conversion keys.
+-- Later opaque names can still be heads or arguments at a query.
+def admissible (start count : Nat) (g : Site) (c : Candidate) : Bool :=
+  g.binding || c.needs.all fun (k,v) => decide (k < count ∧ v < start+3+count)
+
+def Site.candidate (g : Site) (rows : Array Entry) (start count : Nat)
+    (t : Raw) : Option Candidate := do
+  let c ← offer rows start g.stop g.ty t g.binding
+  guard (admissible start count g c)
+  return c
 
 -- Reserve comparisons before testing a head or scanning its arguments.
 -- Every incoming declaration tree was already checked by formation.
@@ -91,12 +114,12 @@ def price (t : Raw) : Nat := let n := weight t; n * (n+1)
 -- Allow optional conversions only when the original head and
 -- argument scans still fit. Reserve those scans first and account
 -- separately for reverse matches and nonliteral domains.
-def reserve (rows : Array Entry) (start : Nat) (goals : List Entry) (fuel : Nat) :
+def reserve (rows : Array Entry) (start : Nat) (goals : List Site) (fuel : Nat) :
     Option Bool := do
   let mut rem := fuel
   let mut extra := 0
-  let mut stop := start
   for g in goals do
+    let stop := g.stop
     let cost := price g.ty
     guard (cost ≤ rem)
     rem := rem - cost
@@ -113,7 +136,6 @@ def reserve (rows : Array Entry) (start : Nat) (goals : List Entry) (fuel : Nat)
           else
             extra := extra + cost * stop
           extra := extra + price a * stop
-    stop := stop+1
   return decide (extra ≤ rem)
 
 structure Batch where
@@ -131,27 +153,26 @@ def Batch.add (b : Batch) (choice : Option Candidate) : Option Batch := do
   guard (direct ≤ 4095)
   return { b with direct, count := b.count + 1, current := c::b.current }
 
-def propose (rows : Array Entry) (start : Nat) (goals : List Entry) (expanded : Bool) :
+def propose (rows : Array Entry) (start count : Nat) (goals : List Site) (expanded : Bool) :
     Option (List Row) := do
   let mut acc := Batch.mk 0 0 [] []
-  let mut stop := start
   for g in goals do
+    let stop := g.stop
     for i in [:stop] do
       let head := Raw.atom (i+3)
       let ty := (← rows[i]?).ty
-      acc ← acc.add (offer rows start stop g.ty head)
+      acc ← acc.add (g.candidate rows start count head)
       if let .pi _ a b := ty then
         if terminal g.ty then
           if terminal b && (expanded || forwardOnly start g.ty b) &&
               (matchType start stop g.ty b).isSome then
             for j in [:stop] do
               if !expanded && (← rows[j]?).ty != a then continue
-              acc ← acc.add (offer rows start stop g.ty (.app head (.atom (j+3))))
+              acc ← acc.add (g.candidate rows start count (.app head (.atom (j+3))))
         else
-          acc ← acc.add (offer rows start stop g.ty (.lam (.app head (.var 0))))
+          acc ← acc.add (g.candidate rows start count (.lam (.app head (.var 0))))
     guard (!acc.current.isEmpty)
     acc := {acc with current := [], earlier := acc.current.reverse :: acc.earlier}
-    stop := stop+1
   return acc.earlier.reverse
 
 deriving instance DecidableEq for Candidate
@@ -164,12 +185,27 @@ def factors (rows : List Row) : List ChoiceRelation.Resolved.Data :=
 
 def registered (s : Schedule) (start : Nat) (rows : List Row) : Bool :=
   let ds := s.decls.toArray
+  let qs := s.queries.toArray
+  let count := s.targets.length
   rows.zipIdx.all fun (row,i) =>
-    match ds[start+i]? with
+    match siteAt ds qs start count i with
     | none => false
-    | some d => Schema.formed ds (start+i) d.ty &&
+    | some g => (!g.binding || Schema.formed ds g.stop g.ty) &&
       RawDistinct.fresh (row.map Candidate.term) {} &&
-      row.all (fun c => decide (offer ds start (start+i) d.ty c.term = some c))
+      row.all (fun c => decide (g.candidate ds start count c.term = some c))
+
+-- Trailing declarations and queries are formed in their actual
+-- prefixes. The schema check works uniformly for all legal histories.
+def remaining (s : Schedule) (finish : Nat) : List Site :=
+  ((s.decls.drop finish).zipIdx finish).map (fun (d,i) => ⟨i,d.ty,true⟩) ++
+    s.queries.map fun q => ⟨s.decls.length,q.goal,false⟩
+
+def validate (ds : Array Entry) : List Site → Nat → Option Nat
+  | [],fuel => some fuel
+  | g::gs,fuel => do
+    let (k,left) ← Schema.classify ds g.stop g.ty fuel
+    guard (g.binding ∨ k = .object)
+    validate ds gs left
 
 inductive Tier where
   | immediate
@@ -207,8 +243,10 @@ def place (frame start : Nat) (expanded : Bool) (rs : List Row) : Option (Layout
 structure Problem (s : Schedule) where
   start : Nat
   rows : List Row
-  order : s.targets = List.range' start rows.length
-  size : s.decls.length = start + rows.length
+  order : s.targets = List.range' start s.targets.length
+  bound : start + s.targets.length ≤ s.decls.length
+  size : rows.length = s.targets.length + s.queries.length
+  ready : ∃ fuel, (validate s.decls.toArray (remaining s (start+s.targets.length)) fuel).isSome
   formed : (LFRelative.formation s.decls.toArray s.decls 0 LFRelative.allowance).isSome
   checked : registered s start rows
   reduced : ChoiceRelation.Partial.Reduction
@@ -219,18 +257,24 @@ def Problem.sizes {s : Schedule} (p : Problem s) := p.reduced.sizes
 def Problem.tests {s : Schedule} (p : Problem s) := p.reduced.tests
 
 def compile (s : Schedule) (frame : Nat) : Option (Problem s) := do
-  guard s.queries.isEmpty
-  let start ← s.targets.head?
-  guard (s.targets = List.range' start (s.decls.length-start))
-  let ⟨left,formed⟩ ← (LFRelative.formation s.decls.toArray s.decls 0 LFRelative.allowance).attach
-  let goals := s.decls.drop start
-  let expanded ← reserve s.decls.toArray start goals left
-  let all ← propose s.decls.toArray start goals expanded
-  let ⟨tier,rs,p,ok⟩ ← place frame start expanded all
-  if h : s.targets = List.range' start rs.length ∧ s.decls.length = start + rs.length then
-    if c : registered s start rs then
-      return ⟨_,rs,h.1,h.2,Option.isSome_iff_exists.mpr ⟨_,formed⟩,c,p,tier,ok⟩
-  failure
+  let start := s.targets.head?.getD s.decls.length
+  let count := s.targets.length
+  guard (count + s.queries.length ≤ 4095)
+  let ds := s.decls.toArray
+  if order : s.targets = List.range' start count ∧ start + count ≤ s.decls.length then
+    let ⟨left,formed⟩ ← (LFRelative.formation ds s.decls 0 LFRelative.allowance).attach
+    let ⟨rem,ready⟩ ← (validate ds (remaining s (start+count)) left).attach
+    let goals ← (List.range (count+s.queries.length)).mapM
+      (siteAt ds s.queries.toArray start count)
+    let expanded ← reserve ds start goals rem
+    let all ← propose ds start count goals expanded
+    let ⟨tier,rs,p,ok⟩ ← place frame start expanded all
+    if h : rs.length = count + s.queries.length then
+      if c : registered s start rs then
+        return ⟨_,rs,order.1,order.2,h,⟨_,Option.isSome_iff_exists.mpr ⟨_,ready⟩⟩,
+          Option.isSome_iff_exists.mpr ⟨_,formed⟩,c,p,tier,ok⟩
+    failure
+  else failure
 
 def choose : List Row → List Nat → Option (List Raw)
   | [],[] => some []
@@ -242,10 +286,12 @@ def positions : List Row → List Raw → Option (List Nat)
   | r::rs,t::ts => do return (← (r.map Candidate.term).idxOf? t) :: (← positions rs ts)
   | _,_ => none
 
--- Prefixes contain all the opaque declarations followed by just
--- the earlier selected bodies at their actual declaration slots.
-def history (start : Nat) (ts : List Raw) (i : Nat) : LFRelative.Sequence.History :=
-  (List.replicate start none ++ (ts.take i).map some).toArray
+-- Only real declaration slots enter history. Prefix and trailing
+-- opaque declarations have no installed body.
+def history (start : Nat) (ts : List Raw) (i endPos : Nat) :
+    LFRelative.Sequence.History :=
+  (List.replicate start none ++ (ts.take i).map some ++
+    List.replicate (endPos-(start+i)) none).toArray
 
 #print axioms compile
 #print axioms choose

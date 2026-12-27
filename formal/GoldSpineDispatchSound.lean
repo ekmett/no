@@ -46,7 +46,7 @@ theorem previous_iff {path source : String} {input : ByteArray}
     (raw : GoldSpine.decode input = some source) :
     Previous (.file path input) ↔
       ¬∃ code sch, Literate.source path source = .ok code ∧
-        LFRelative.Sequence.bindings code = some sch := by
+        LFRelative.Sequence.parse code = some sch := by
   simp only [Previous,raw,Option.some.injEq,forall_eq']
   exact LFSequencePlan.select_none
 

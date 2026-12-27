@@ -16,7 +16,7 @@ variable {source path code dag : String} {s : Schedule}
     {words js cells : List Nat} {roots : List Root} {ts : List Raw}
 
 theorem authenticate_ok (ok : authenticate s dag = some roots)
-    (parsed : LFRelative.Sequence.bindings code = some s) :
+    (parsed : LFRelative.Sequence.parse code = some s) :
     ∃ us, LFRelative.Sequence.Certificate code dag s roots us := by
   unfold authenticate at ok
   obtain ⟨rs,read,rest⟩ := Option.bind_eq_some_iff.mp ok
@@ -26,7 +26,7 @@ theorem authenticate_ok (ok : authenticate s dag = some roots)
     obtain ⟨us,n⟩ := result
     simp [hit,Except.toOption,guard,Option.bind_eq_some_iff] at rest
     obtain ⟨paid,rfl⟩ := rest
-    exact ⟨us,LFRelative.Sequence.parse_iff.mp (LFRelative.Sequence.bindings_iff.mp parsed).1,read,LFRelative.Sequence.authenticated read,
+    exact ⟨us,LFRelative.Sequence.parse_iff.mp parsed,read,LFRelative.Sequence.authenticated read,
       (LFRelative.Sequence.derive_ok hit).2,by simpa [LFRelative.Sequence.paid,List.all_eq_true] using paid⟩
 
 namespace Target

@@ -210,7 +210,7 @@ does not hide the caller or the assignment.
 
 ### LF proofs from public sources
 
-For a supported `%synth` application goal, the [writer](../../formal/GoldLFAdmission.lean)
+For a supported LF goal, the [writer](../../formal/GoldSpineDispatch.lean)
 checks a supplied `NO-LF-1` graph against the original source (UTF-8,
 at most 256 KiB each). It derives the plan and assignment in memory.
 Use a new proof path. A supplied graph that fails checking always
@@ -223,6 +223,7 @@ causes rejection.
 
 You can omit the graph for [single-file relative LF plans](../../LF.md#one-plan-for-both-receipt-proofs),
 [dependent choices across several goals](#an-adapter-for-the-talk),
+[terminal ground queries](#terminal-ground-queries),
 [checked class dispatch](#checked-class-dispatch)
 and [class-function refinements](#checking-one-function-on-several-inputs).
 In `--prove-gold-spine MODE SOURCE NEW_PROOF` the writer searches for
@@ -380,6 +381,45 @@ for padding uses an ideal model. Real proofs can disclose witness data.
 [`--verify-gold-events`](#checking-a-public-lf-graph)
 checks a public graph. The hall and studio give different public
 statements even though both graphs make the same use of resources.
+
+### Terminal ground queries
+
+A supported ground `%query` can stand alone or depend on earlier
+`%synth` bindings. All queries use the same choices. Here either `x`
+or `y` has a proof of `p`, but only `y` has a proof of `q`.
+
+```sh
+d=$(mktemp -d)
+s="$d/item.no"
+cat > "$s" <<'NO'
+a : type
+x : a
+y : a
+p : a -> type
+q : a -> type
+px : p x
+py : p y
+alt : p y
+qy : q y
+%synth item : a
+%query p item
+%query q item
+NO
+k=proof/lean/.lake/build/bin/no-lean-projection
+"$k" --prove-gold-spine plain "$s" "$d/item.gold"
+"$k" --verify-gold-spine plain "$s" "$d/item.gold"
+```
+
+Under the [Gold assumptions](../../SOUNDNESS.md#lf-inhabitation-from-the-source-alone),
+acceptance supports a single choice of `item` and a proof for each
+query. It leaves open whether `py` or `alt` supplies the first proof.
+Query proofs introduce no new names. This route requires fully
+specified typed goals. It excludes answer variables and `%query all`.
+
+The planner also checks that each query is well formed before choosing
+the bindings. For example, if `r : (0 u : a) -> p u -> type`, the query
+`r item py` needs `py : p item`. This source-only check can decline it
+even when a supplied graph with `item = y` passes `--verify-relative`.
 
 ### One caller satisfying open equations
 

@@ -2767,14 +2767,33 @@ For a goal that depends on two earlier choices, try
 [walkthrough](proof/lean/README.md#an-adapter-for-the-talk)
 projects both working setups onto a single public plan.
 
-The [sequence planner](formal/LFSequenceRows.lean) for source-only proofs requires the
-`%synth` goals to form a final block. It lists candidates for each
-goal using earlier names, single applications such as `f x` and
-functions of the form `x => f x`. Family indices must be names.
-A later fact can constrain several earlier choices. For example,
-`hallPort` requires both `venue = hall` and `plug = hdmi`.
-A graph can pass `--verify-relative` yet use a term outside these
-finite lists.
+For source-only proofs, the [sequence planner](formal/LFSequenceRows.lean)
+requires the `%synth` bindings to occupy consecutive declaration slots.
+Queries can appear between them. Without queries, the sequence must
+end with the bindings. With
+[terminal ground queries](proof/lean/README.md#terminal-ground-queries),
+the file can have no bindings, or it can have further opaque declarations
+after the bindings.
+
+For example, replace the two goals in `pick.no` above with these lines.
+
+```no
+%synth pick : a
+%query p pick
+also : p pick
+```
+
+The query sees `also`, even though the binding cannot. One checked
+caller is `pick = x` followed by `%check also : (p pick)`. Another is
+`pick = y` followed by `%check py : (p pick)`. The caller prints all
+bindings first, then one `%check` per query in source order. Each check
+keeps the original goal. Its proof introduces no new name.
+
+The finite rows offer visible names, single applications such as `f x`
+and functions of the form `x => f x`. A later fact can constrain several
+earlier choices. For example, `hallPort` requires both `venue = hall`
+and `plug = hdmi`. A graph can pass `--verify-relative` yet use a term
+outside these finite lists.
 
 For [several bindings](formal/README.md#several-bindings-in-one-graph),
 Lean can follow earlier definitions and reduce applications while

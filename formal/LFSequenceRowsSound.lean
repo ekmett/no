@@ -140,30 +140,74 @@ theorem pick (ok : choose rows js = some ts)
       | zero => cases slot; exact ⟨_,_,rfl,h,rfl⟩
       | succ i => exact ih (i:=i) (js:=rest) (ts:=out) k slot
 
+theorem chosen_size (hit : choose rows js = some ts) :
+    ts.length = rows.length ∧ js.length = rows.length := by
+  induction rows generalizing js ts with
+  | nil => cases js <;> cases hit; simp
+  | cons row rows ih =>
+    cases js with
+    | nil => contradiction
+    | cons j js =>
+      simp [choose,Option.bind_eq_some_iff] at hit
+      obtain ⟨_,_,_,rest,rfl⟩ := hit
+      simp [(ih rest).1,(ih rest).2]
+
 theorem registered_at (p : Problem s) (atRow : p.rows[i]? = some row) :
-    (row.map Candidate.term).Nodup ∧
-    ∃ d, s.decls[p.start+i]? = some d ∧ Schema.formed s.decls.toArray (p.start+i) d.ty ∧
-      ∀ c ∈ row, offer s.decls.toArray p.start (p.start+i) d.ty c.term = some c := by
+    (row.map Candidate.term).Nodup ∧ ∃ g,
+    siteAt s.decls.toArray s.queries.toArray p.start s.targets.length i = some g ∧
+    (!g.binding || Schema.formed s.decls.toArray g.stop g.ty) ∧
+    ∀ c ∈ row, g.candidate s.decls.toArray p.start s.targets.length c.term = some c := by
   have h := List.all_eq_true.mp p.checked (row,i) (List.mem_zipIdx_iff_getElem?.mpr atRow)
-  simp only [List.getElem?_toArray] at h
+  dsimp only at h
   split at h <;> try contradiction
-  rename_i d got
-  simp [List.all_eq_true] at h
-  exact ⟨(RawDistinct.nodup h.1.2).1,d,got,h.1.1,h.2⟩
+  rename_i g got
+  simp only [Bool.and_eq_true,List.all_eq_true,decide_eq_true_eq] at h
+  exact ⟨(RawDistinct.nodup h.1.2).1,g,got,h.1.1,h.2⟩
+
+theorem registered_bind (p : Problem s) (atRow : p.rows[i]? = some row)
+    (before : i < s.targets.length) :
+    ∃ d, s.decls[p.start+i]? = some d ∧
+      Schema.formed s.decls.toArray (p.start+i) d.ty ∧
+      ∀ c ∈ row, (Site.mk (p.start+i) d.ty true).candidate
+        s.decls.toArray p.start s.targets.length c.term = some c := by
+  obtain ⟨_,g,site,formed,checked⟩ := registered_at p atRow
+  simp [siteAt,before,Option.bind_eq_some_iff] at site
+  obtain ⟨d,hit,rfl⟩ := site
+  exact ⟨d,hit,by simpa using formed,checked⟩
 
 variable {keys : List Nat}
 
-theorem position_lt (p : Problem s)
+theorem position_lt (p : Problem s) (before : i < s.targets.length)
     (read : p.rows[i]? = some row) (mem : c ∈ row) (eq : c.term = .atom j) :
-    3 ≤ j ∧ j < p.start+3+i := by
-  obtain ⟨_,d,_,_,possible⟩ := registered_at p read
+    c.binding ∧ 3 ≤ j ∧ j < p.start+3+i := by
+  obtain ⟨d,_,_,possible⟩ := registered_bind p read before
   have ok := possible c mem
-  simp [offer,guard,Option.bind_eq_some_iff,eq,result] at ok
-  obtain ⟨inside,actual,domain,⟨_,reg,_⟩,_⟩ := ok
+  simp [Site.candidate,admissible,offer,guard,Option.bind_eq_some_iff,eq,result] at ok
+  obtain ⟨inside,actual,domain,⟨_,reg,_⟩,asks,_,rfl⟩ := ok
   unfold Schema.prior at reg
   split at reg <;> try contradiction
   simp [LFRelative.inScope,Eliminators.refs] at inside
+  exact ⟨rfl,by omega,by omega⟩
+
+-- The trailing opaque declarations are visible to queries but carry
+-- no bodies. Query answers are absent even when the same goal repeats.
+theorem history_size {endPos : Nat} (lim : i ≤ ts.length) (enough : start+i ≤ endPos) :
+    (history start ts i endPos).size = endPos := by
+  simp [history]
   omega
+
+theorem history_body {endPos : Nat} (lim : i ≤ ts.length) (k : Nat) :
+    (history start ts i endPos)[k]?.join =
+      if start ≤ k ∧ k < start+i then ts[k-start]? else none := by
+  simp only [history,List.getElem?_toArray,List.getElem?_append,List.length_append,
+    List.length_replicate,List.length_map,List.length_take_of_le lim,List.getElem?_map,
+    List.getElem?_take,List.getElem?_replicate]
+  by_cases early : k < start
+  · simp [early,show k < start+i by omega,Nat.not_le_of_gt early]
+  by_cases now : k < start+i
+  · simp [now,early,Nat.le_of_not_gt early,show k-start < i by omega]
+    cases ts[k-start]? <;> rfl
+  · simp [now]; split <;> rfl
 
 -- A synthesized alias is represented by the actual earlier term.
 -- Only a lexical reference moves to a smaller slot. An application
@@ -171,8 +215,8 @@ theorem position_lt (p : Problem s)
 theorem resolves (p : Problem s)
     (ok : choose p.rows js = some ts)
     (good : Resolved.Realizes (p.start+3) (factors p.rows) js keys)
-    (lim : i ≤ p.rows.length) {v : Nat} (lt : v < p.start+3+i) :
-    Forward (scope s.decls.toArray (history p.start ts i)).env (.atom v)
+    (lim : i ≤ s.targets.length) (endPos : Nat) {v : Nat} (lt : v < p.start+3+i) :
+    Forward (scope s.decls.toArray (history p.start ts i endPos)).env (.atom v)
       (.atom (Resolved.key (p.start+3) keys v)) := by
   induction v using Nat.strongRecOn with
   | ind v ih =>
@@ -181,7 +225,7 @@ theorem resolves (p : Problem s)
     let k := v-(p.start+3)
     have before : k < i := by unfold k; omega
     have addr : p.start+3+k = v := by unfold k; omega
-    have read := List.getElem?_eq_getElem (Nat.lt_of_lt_of_le before lim)
+    have read := List.getElem?_eq_getElem (l:=p.rows) (i:=k) (by rw [p.size]; omega)
     obtain ⟨j,c,digit,found,term⟩ := pick ok read
     have current := good.values k _ j c.label
       (by unfold factors; rw [List.getElem?_map,read]; rfl) digit
@@ -195,30 +239,37 @@ theorem resolves (p : Problem s)
     rw [norm]
     cases ec : c.term with
     | atom u =>
-      have bounds := position_lt p read (List.mem_of_getElem? found) ec
-      simp [Resolved.result,Candidate.label,ec,show u ≠ 0 by omega]
+      obtain ⟨named,lo,hi⟩ := position_lt p (by omega) read (List.mem_of_getElem? found) ec
+      simp [Resolved.result,Candidate.label,named,ec,show u ≠ 0 by omega]
       refine .trans (.delta ?_) (ih u (by omega) (by omega))
       rw [←addr,show p.start+3+k=p.start+k+3 by omega,(LFRelative.Sequence.scope_at ..).2]
-      simp [history,List.getElem?_append_right,before,term,ec]
+      have bound : i ≤ ts.length := by rw [(chosen_size ok).1,p.size]; omega
+      rw [history_body bound]
+      simp [before,term,ec]
     | _ => simp [Resolved.result,Candidate.label,ec,addr]; exact .refl
 
 theorem offered (p : Problem s)
     (ok : choose p.rows js = some ts)
     (atRow : p.rows[i]? = some row) (digit : js[i]? = some j)
     (read : row[j]? = some c)
-    (offered : offer s.decls.toArray p.start (p.start+i) goal c.term = some c)
-    (size : (history p.start ts i).size = p.start+i)
+    {g : Site} {count : Nat}
+    (proposed : g.candidate s.decls.toArray p.start s.targets.length c.term = some c)
+    (limit : count ≤ s.targets.length) (live : count ≤ ts.length)
+    (stop : p.start+count ≤ g.stop)
+    (visibility : if g.binding then g.stop = p.start+count else count = s.targets.length)
     (valid : Resolved.Valid (p.start+3) (factors p.rows) js) :
-    InScope (p.start+i) c.term ∧ ∃ u,
-      Derives (scope s.decls.toArray (history p.start ts i)) c.term goal u ∧
+    InScope g.stop c.term ∧ ∃ u,
+      Derives (scope s.decls.toArray (history p.start ts count g.stop)) c.term g.ty u ∧
         Usage.run u [] = some [] := by
+  simp [Site.candidate,guard,Option.bind_eq_some_iff] at proposed
+  obtain ⟨offered,admit⟩ := proposed
   simp [offer,guard,Option.bind_eq_some_iff] at offered
   obtain ⟨inside,actual,domain,get,needs,asks,eq⟩ := offered
-  suffices h : Satisfied s.decls.toArray (history p.start ts i) p.start (p.start+i)
+  suffices h : Satisfied s.decls.toArray (history p.start ts count g.stop) p.start g.stop
       (domain ++ needs) by
     rw [Satisfied,List.forall_mem_append] at h
-    obtain ⟨u,typed,usage⟩ := result_typed _ size get h.1
-    obtain ⟨_,l,r⟩ := matches_goal (ds:=s.decls.toArray) (history p.start ts i) asks h.2
+    obtain ⟨u,typed,usage⟩ := result_typed _ (history_size live stop) get h.1
+    obtain ⟨_,l,r⟩ := matches_goal (ds:=s.decls.toArray) (history p.start ts count g.stop) asks h.2
     exact ⟨LFRelative.inScope_iff.mp inside,u,.convert typed ⟨_,r,l⟩,usage⟩
   obtain ⟨keys,good⟩ := valid
   have consistent := good.requests i _ j (domain ++ needs)
@@ -226,13 +277,21 @@ theorem offered (p : Problem s)
     (by simp [read,show domain ++ needs = c.needs from congrArg Candidate.needs eq])
   rintro ⟨k,v⟩ mem smaller older
   have hit := consistent (k,v) mem
-  have sz := Nat.le_of_lt (List.getElem?_eq_some_iff.mp atRow).choose
-  have left := resolves p ok good sz (v:=p.start+3+k) (by dsimp at smaller; omega)
+  have bounds : k < count ∧ v < p.start+3+count := by
+    dsimp at smaller older
+    split at visibility
+    · omega
+    · rename_i query
+      have sameNeeds : domain ++ needs = c.needs := congrArg Candidate.needs eq
+      simp only [admissible,query,Bool.false_or] at admit
+      rw [visibility]
+      exact of_decide_eq_true (List.all_eq_true.mp admit (k,v) (sameNeeds ▸ mem))
+  have left := resolves p ok good limit g.stop (v:=p.start+3+k) (by omega)
   have same : Resolved.key (p.start+3) keys (p.start+3+k) = Resolved.key (p.start+3) keys v := by
     dsimp at hit
     simp [Resolved.key,Nat.not_lt_of_ge (Nat.le_add_right (p.start+3) k),hit]
   rw [same] at left
-  exact ⟨_,left,resolves p ok good sz (v:=v) (by dsimp at older; omega)⟩
+  exact ⟨_,left,resolves p ok good limit g.stop bounds.2⟩
 
 private theorem ordinal {terms : List Raw} (nd : terms.Nodup) :
     terms.idxOf? t = some j ↔ terms[j]? = some t := by
@@ -267,18 +326,6 @@ theorem Problem.position (p : Problem s) :
   obtain ⟨_,hit⟩ := List.mem_iff_getElem?.mp mem
   exact (registered_at p hit).1
 
-theorem chosen_size (hit : choose rows js = some ts) :
-    ts.length = rows.length ∧ js.length = rows.length := by
-  induction rows generalizing js ts with
-  | nil => cases js <;> cases hit; simp
-  | cons row rows ih =>
-    cases js with
-    | nil => contradiction
-    | cons j js =>
-      simp [choose,Option.bind_eq_some_iff] at hit
-      obtain ⟨_,_,_,rest,rfl⟩ := hit
-      simp [(ih rest).1,(ih rest).2]
-
 theorem can_open (ok : ChoiceTape.Within (rows.map List.length) js) :
     ∃ ts, choose rows js = some ts := by
   induction rows generalizing js with
@@ -290,16 +337,42 @@ theorem can_open (ok : ChoiceTape.Within (rows.map List.length) js) :
       obtain ⟨_,rest⟩ := ih more
       simp [choose,List.getElem?_eq_getElem lt,rest]
 
+private theorem validate_ok {gs : List Site} {fuel : Nat} {g : Site}
+    (hit : (validate ds gs fuel).isSome) (mem : g ∈ gs)
+    (past : History) (size : past.size = g.stop) :
+    InScope g.stop g.ty ∧ ∃ k, (scope ds past).formed g.ty = some k ∧ (g.binding = false → k = .object) := by
+  induction gs generalizing fuel with
+  | nil => contradiction
+  | cons site gs ih =>
+    obtain ⟨out,ok⟩ := Option.isSome_iff_exists.mp hit
+    rw [validate] at ok
+    obtain ⟨⟨k,n⟩,checked,more⟩ := Option.bind_eq_some_iff.mp ok
+    simp [guard,Option.bind_eq_some_iff] at more
+    rcases List.mem_cons.mp mem with rfl|later
+    · exact ⟨Schema.classify_scope checked,k,Schema.classify_ok checked past size,more.1⟩
+    · exact ih (Option.isSome_iff_exists.mpr ⟨_,more.2⟩) later
+
+-- Only installed bindings enter the history. A query shares the
+-- completed signature with every other query.
+def Proven (s : Schedule) (start : Nat) (ts : List Raw) (count stop : Nat)
+    (goal term : Raw) : Prop :=
+  let σ := scope s.decls.toArray (history start ts count stop)
+  InScope stop goal ∧ σ.formed goal = some .object ∧ InScope stop term ∧
+    ∃ u, Derives σ term goal u ∧ Usage.run u [] = some []
+
 structure Answers (s : Schedule) (start : Nat) (ts : List Raw) : Prop where
-  order : s.targets = List.range' start ts.length
-  size : s.decls.length = start + ts.length
+  order : s.targets = List.range' start s.targets.length
+  bound : start + s.targets.length ≤ s.decls.length
+  size : ts.length = s.targets.length + s.queries.length
   assumed : ∀ j d, j < start → s.decls[j]? = some d →
     InScope j d.ty ∧ ∃ k, (arrayPrefix s.decls.toArray j).formed d.ty = some k
-  typed : ∀ i t, ts[i]? = some t → ∃ d u,
-    s.decls[start+i]? = some d ∧ InScope (start+i) d.ty ∧
-    (scope s.decls.toArray (history start ts i)).formed d.ty = some .object ∧
-    InScope (start+i) t ∧ Derives (scope s.decls.toArray (history start ts i)) t d.ty u ∧
-    Usage.run u [] = some []
+  typed : ∀ i t, i < s.targets.length → ts[i]? = some t → ∃ d,
+    s.decls[start+i]? = some d ∧ Proven s start ts i (start+i) d.ty t
+  trailing : ∀ j d, start + s.targets.length ≤ j → s.decls[j]? = some d →
+    InScope j d.ty ∧ ∃ k,
+      (scope s.decls.toArray (history start ts s.targets.length j)).formed d.ty = some k
+  queries : ∀ j q, s.queries[j]? = some q → ∃ t, ts[s.targets.length+j]? = some t ∧
+    Proven s start ts s.targets.length s.decls.length q.goal t
 
 def Established (s : Schedule) : Prop := ∃ start ts, Answers s start ts
 
@@ -307,25 +380,67 @@ theorem Problem.answers (p : Problem s)
     (valid : Resolved.Valid (p.start+3) (factors p.rows) js)
     (opened : choose p.rows js = some ts) : Answers s p.start ts := by
   have len := (chosen_size opened).1
-  refine ⟨by rw [len,p.order],by rw [len,p.size],?_,?_⟩
+  have total := len.trans p.size
+  have live : s.targets.length ≤ ts.length := by omega
+  obtain ⟨_,ready⟩ := p.ready
+  refine ⟨p.order,p.bound,total,?_,?_,?_,?_⟩
   · intro j d _ hit
     obtain ⟨_,formation⟩ := Option.isSome_iff_exists.mp p.formed
     simpa using LFRelative.all_formed formation hit
-  intro i t slot
-  have lt := (List.getElem?_eq_some_iff.mp slot).choose
-  have slotRow := List.getElem?_eq_getElem (len ▸ lt : i < p.rows.length)
-  obtain ⟨j,c,digit,read,e⟩ := pick opened slotRow
-  cases Option.some.inj (slot.symm.trans e)
-  obtain ⟨_,d,got,formed,check⟩ := registered_at p slotRow
-  have size : (history p.start ts i).size = p.start+i := by
-    simp [history,Nat.min_eq_left (Nat.le_of_lt lt)]
-  obtain ⟨localRefs,u,typed,usage⟩ := offered p opened slotRow digit read
-    (check c (List.mem_of_getElem? read)) size valid
-  exact ⟨d,u,got,Schema.formed_scope formed,Schema.formed_ok formed _ size,localRefs,typed,usage⟩
+  · intro i t before slot
+    have slotRow := List.getElem?_eq_getElem (l:=p.rows) (i:=i) (by omega)
+    obtain ⟨j,c,digit,read,e⟩ := pick opened slotRow
+    cases Option.some.inj (slot.symm.trans e)
+    obtain ⟨d,got,formed,check⟩ := registered_bind p slotRow before
+    have lim := Nat.le_trans (Nat.le_of_lt before) live
+    have typed := offered p opened slotRow digit read (check c (List.mem_of_getElem? read))
+      (Nat.le_of_lt before) lim (Nat.le_refl _) rfl valid
+    exact ⟨d,got,Schema.formed_scope formed,Schema.formed_ok formed _ (history_size lim (Nat.le_refl _)),typed⟩
+  · intro j d later slot
+    let finish := p.start+s.targets.length
+    have mem : Site.mk j d.ty true ∈ remaining s finish := by
+      apply List.mem_append_left
+      apply List.mem_map.mpr
+      refine ⟨(d,j),List.mem_iff_getElem?.mpr ⟨j-finish,?_⟩,rfl⟩
+      simp [List.getElem?_zipIdx,List.getElem?_drop,Nat.add_sub_of_le (show finish ≤ j from later),slot]
+    obtain ⟨inside,k,formed,_⟩ := validate_ok ready mem _ (history_size live later)
+    exact ⟨inside,k,formed⟩
+  · intro j q slot
+    have lt := (List.getElem?_eq_some_iff.mp slot).choose
+    have slotRow := List.getElem?_eq_getElem (l:=p.rows) (i:=s.targets.length+j)
+      (by rw [p.size]; omega)
+    obtain ⟨k,c,digit,read,term⟩ := pick opened slotRow
+    obtain ⟨_,g,site,_,checked⟩ := registered_at p slotRow
+    simp [siteAt,slot,Nat.not_lt_of_ge (Nat.le_add_right s.targets.length j)] at site
+    subst g
+    have mem : Site.mk s.decls.length q.goal false ∈ remaining s (p.start+s.targets.length) :=
+      List.mem_append_right _ (List.mem_map.mpr ⟨q,List.mem_of_getElem? slot,rfl⟩)
+    obtain ⟨inside,k,formed,sort⟩ := validate_ok ready mem _ (history_size live p.bound)
+    have eq : k = .object := sort rfl
+    subst k
+    exact ⟨_,term,inside,formed,offered p opened slotRow digit read
+      (checked c (List.mem_of_getElem? read)) (Nat.le_refl _) live p.bound rfl valid⟩
+
+theorem Proven.meaning {count : Nat} (h : Proven s start ts count stop goal t)
+    (lim : count ≤ ts.length) (room : start+count ≤ stop) :
+    ∃ σ : Eliminators.Signature, ∃ u,
+      (∀ j, σ.globals (j+3) =
+        if j < stop then s.decls[j]?.map Entry.ty else none) ∧
+      (∀ j, σ.env.body (j+3) =
+        if start ≤ j ∧ j < start+count then ts[j-start]? else none) ∧
+      σ.formed goal = some .object ∧ EventText.Subject.Replay.Has σ t goal u ∧
+      Usage.run u [] = some [] := by
+  obtain ⟨_,formed,_,u,typed,usage⟩ := h
+  refine ⟨_,_,?_,?_,formed,typed.has,usage⟩
+  · intro j
+    simp [(LFRelative.Sequence.scope_at ..).1,history_size lim room]
+  · intro j
+    rw [(LFRelative.Sequence.scope_at ..).2,history_body lim]
 
 -- The same earlier body is used at every dependency, including
 -- repeated arguments of a single family and different later goals.
-theorem Answers.binding (ok : Answers s start ts) (hit : ts[i]? = some t) :
+theorem Answers.binding (ok : Answers s start ts) (before : i < s.targets.length)
+    (hit : ts[i]? = some t) :
     ∃ σ : Eliminators.Signature, ∃ d u, s.targets[i]? = some (start+i) ∧
       s.decls[start+i]? = some d ∧
       (∀ j, σ.globals (j+3) =
@@ -334,20 +449,32 @@ theorem Answers.binding (ok : Answers s start ts) (hit : ts[i]? = some t) :
         if start ≤ j ∧ j < start+i then ts[j-start]? else none) ∧
       σ.formed d.ty = some .object ∧
       EventText.Subject.Replay.Has σ t d.ty u ∧ Usage.run u [] = some [] := by
-  obtain ⟨d,u,known,_,formed,_,typed,usage⟩ := ok.typed i t hit
-  have lt := (List.getElem?_eq_some_iff.mp hit).choose
-  refine ⟨_,d,u,?_,known,?_,?_,formed,typed.has,usage⟩
-  · simp [ok.order,lt]
+  obtain ⟨d,known,typed⟩ := ok.typed i t before hit
+  obtain ⟨σ,u,checked⟩ := typed.meaning (Nat.le_of_lt (List.getElem?_eq_some_iff.mp hit).choose)
+    (Nat.le_refl _)
+  refine ⟨σ,d,u,?_,known,checked⟩
+  rw [ok.order,List.getElem?_range' before,Nat.one_mul]
+
+theorem Answers.query (ok : Answers s start ts) {q : LFRelative.Sequence.Query}
+    (hit : s.queries[i]? = some q) :
+    ∃ σ : Eliminators.Signature, ∃ t u,
+      s.slots[s.targets.length+i]? = some (s.decls.length+i) ∧
+      ts[s.targets.length+i]? = some t ∧
+      (∀ j, σ.globals (j+3) = s.decls[j]?.map Entry.ty) ∧
+      (∀ j, σ.env.body (j+3) =
+        if start ≤ j ∧ j < start+s.targets.length then ts[j-start]? else none) ∧
+      σ.formed q.goal = some .object ∧
+      EventText.Subject.Replay.Has σ t q.goal u ∧ Usage.run u [] = some [] := by
+  obtain ⟨t,term,typed⟩ := ok.queries i q hit
+  obtain ⟨σ,u,visible,checked⟩ := typed.meaning (by rw [ok.size]; omega) ok.bound
+  refine ⟨σ,t,u,?_,term,?_,checked⟩
+  · have lt := (List.getElem?_eq_some_iff.mp hit).choose
+    simp [LFRelative.Sequence.Schedule.slots,lt]
   · intro j
-    simp [(LFRelative.Sequence.scope_at ..).1,history,Nat.min_eq_left (Nat.le_of_lt lt)]
-  · intro j
-    rw [(LFRelative.Sequence.scope_at ..).2]
-    by_cases low : j < start
-    · simp [history,List.getElem?_append_left,low,Nat.not_le_of_gt low]
-    have h : j-start < i ↔ j < start+i := by omega
-    simp [history,List.getElem?_append_right,Nat.le_of_not_gt low]
-    simp only [List.getElem?_take,h]; split <;> simp
-    cases ts[j-start]? <;> rfl
+    rw [visible]
+    split
+    · rfl
+    · next far => rw [List.getElem?_eq_none (Nat.le_of_not_gt far)]; rfl
 
 #print axioms resolves
 #print axioms matches_goal
@@ -355,4 +482,5 @@ theorem Answers.binding (ok : Answers s start ts) (hit : ts[i]? = some t) :
 #print axioms Problem.position
 #print axioms Problem.answers
 #print axioms Answers.binding
+#print axioms Answers.query
 end No.LFSequencePlan

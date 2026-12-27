@@ -1332,6 +1332,84 @@ combine : a -> b -o c
         proof.unlink()
 
 
+def terminal_goals(source):
+    facts = """a : type
+x : a
+y : a
+p : a -> type
+q : a -> type
+px : p x
+py : p y
+alt : p y
+qy : q y
+"""
+    claim = b"simultaneous LF inhabitation in source order relative to the declared globals"
+
+    # The claim binds the ground query. Either proof of p y can supply it.
+    source.write_text(facts + "%query p y\n")
+    plan.write_bytes(run(lean, "--spine-plan", source))
+    values = []
+    for name in ("py", "alt"):
+        term.write_text(f"%check {name} : (p y)\n")
+        dag.write_bytes(run(check, "--compile-proof", term, source))
+        term.unlink()
+        values.append(run(lean, "--spine-values", dag, source))
+    assert values[0] != values[1]
+    issue(source, "plain")
+    dag.unlink()
+    verify(source, "plain", claim=claim)
+    refuse("plain", source.name, (facts + "%query p x\n").encode())
+    proof.unlink()
+
+    # Both terminal goals refer to the same binding. Changing the last
+    # query in a supplied graph must not trigger a replacement search.
+    mixed = facts + "%synth item : a\n%query p item\n%query q item\n"
+    source.write_text(mixed)
+    graph = run(no, "--proof-graph", source)
+    assert b"query (q (item))" in graph
+    dag.write_bytes(graph.replace(b"query (q (item))", b"query (p (item))"))
+    issue(source, "padded", reject=True)
+    assert not proof.exists()
+    dag.write_bytes(graph)
+    plan.write_bytes(run(lean, "--spine-plan", source))
+    record.write_bytes(run(lean, "--spine-values", dag, source))
+    run(lean, "--link-spine", source, plan, record, dag)
+    dag.unlink()
+    record.unlink()
+    run(projection, "--prove-gold-spine", "padded", source, proof)
+    verify(source, "padded", claim=claim)
+    proof.unlink()
+
+    # Each query has a witness, but they need different choices of item.
+    source.write_text(mixed.replace("py : p y\nalt : p y\n", ""))
+    run(projection, "--prove-gold-spine", "plain", source, proof, reject=True)
+    assert not proof.exists()
+
+    # The graph can justify a conversion that depends on choosing item.
+    # The public plan has to classify the query before that choice.
+    source.write_text("""a : type
+y : a
+p : a -> type
+py : p y
+%synth item : a
+r : (0 u : a) -> p u -> type
+fact : r y py
+%query r item py
+""")
+    dag.write_bytes(run(no, "--proof-graph", source))
+    run(lean, "--verify-relative", source, dag)
+    run(projection, "--prove-gold-spine", "plain", source, dag, proof, reject=True,
+        reason=b"unsupported or oversized LF binding sequence")
+    assert not proof.exists()
+
+
+with tempfile.TemporaryDirectory() as public, tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    plan, term, dag, record, proof = (
+        root / path for path in ("plan", "term", "graph.lno", "values", "proof.lno"))
+    terminal_goals(Path(public) / "query.no")
+
+
 def binding_sequence(source):
     # Distinct proofs of p x share an index. The last two choices must
     # still agree on the actual term assigned to item.
