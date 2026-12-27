@@ -339,6 +339,12 @@ impl<'a> Search<'a> {
     }
 }
 
+// Only fills in one forward traversal share this classification.
+pub(crate) struct Root<'a> {
+    pub preferred: Option<Id>,
+    pub catalog: &'a mut crate::relational::Catalog,
+}
+
 // A path returns only an owned spelling. The decoder and its pool belong
 // to the caller, so subsequent obligations subdivide the selected interval.
 pub(crate) fn path(
@@ -348,8 +354,8 @@ pub(crate) fn path(
     depth: Depth,
     d: &mut Decoder,
     p: &mut Pool,
-    (preferred, cache, offers): (
-        Option<Id>,
+    (root, cache, offers): (
+        Option<Root<'_>>,
         Option<&mut Cache>,
         Option<&mut crate::solver::Offers>,
     ),
@@ -376,7 +382,7 @@ pub(crate) fn path(
         depth,
         d,
         p,
-        (driver::Start::Cold(preferred, cache), None, offers),
+        (driver::Start::Cold(root, cache), None, offers),
     )
 }
 
@@ -408,23 +414,36 @@ fn trial(
     depth: Depth,
     d: &mut Decoder,
     p: &mut Pool,
-    (cache, field, offers): (
+    (mut cache, field, offers): (
         driver::Start<'_>,
         Option<Qty>,
         Option<&mut crate::solver::Offers>,
     ),
 ) -> Result<Option<String>, String> {
     let census = d.census;
-    let (resolution, preferred) = match cache {
+    let mut families = std::collections::HashMap::new();
+    let (resolution, preferred) = match &mut cache {
         driver::Start::Resume(_) => (false, None),
-        driver::Start::Cold(preferred, _) => {
-            (crate::relational::eligible(k, source, ty)?, preferred)
+        driver::Start::Cold(Some(root), _) => {
+            // Only the reduced result family and the visible catalog
+            // enter eligibility. Nested premises use this same key.
+            let goal = k.whnf(ty)?;
+            let resolution = if let Some(family) = k.rigid_head(goal) {
+                let live = root.catalog.eligible(k, source, family)?;
+                families.insert(family, live);
+                live
+            } else {
+                false
+            };
+            (resolution, root.preferred)
         }
+        driver::Start::Cold(None, _) => (crate::relational::eligible(k, source, ty)?, None),
     };
     let mut written = HashSet::new();
     let mut s = Search {
         limits: Limits {
             resolution,
+            families,
             site,
             preferred,
             watch: field.is_some() || census || depth != Depth::default(),

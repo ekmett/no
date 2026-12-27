@@ -93,7 +93,9 @@ enum Role {
     Reduced,
     Unknown,
 }
-fn role(k: &mut Kernel, object: Id, family: Id) -> Result<Role, String> {
+// A higher-order or reduced producer qualifies only its own rigid
+// result family. Keep the family-independent cases unchanged.
+fn classify(k: &mut Kernel, object: Id) -> Result<(Option<Id>, Role), String> {
     let mut ty = Telescope::new(k.constant_type(object));
     let mut found = false;
     while let Some((_, dom, vis)) = ty.next(k)? {
@@ -108,13 +110,55 @@ fn role(k: &mut Kernel, object: Id, family: Id) -> Result<Role, String> {
         }
     }
     Ok(match k.rigid_head(ty.ty) {
-        Some(key) if found && key == family => Role::Higher,
-        Some(key) if ty.reduced && key == family => Role::Reduced,
-        // A conjunction retains its connective regardless of its
-        // inputs. Its component heads have their own coverage checks.
-        None if !matches!(k.node(ty.ty), With(..)) && !k.fixed_under(ty.ty, 0) => Role::Unknown,
-        _ => Role::Direct,
+        Some(key) if found => (Some(key), Role::Higher),
+        Some(key) if ty.reduced => (Some(key), Role::Reduced),
+        None if !matches!(k.node(ty.ty), With(..)) && !k.fixed_under(ty.ty, 0) => {
+            (None, Role::Unknown)
+        }
+        _ => (None, Role::Direct),
     })
+}
+
+fn role(k: &mut Kernel, object: Id, family: Id) -> Result<Role, String> {
+    match classify(k, object)? {
+        (Some(key), _) if key != family => Ok(Role::Direct),
+        (_, role) => Ok(role),
+    }
+}
+
+// A single Synthesis::follow only appends checked objects. Remember
+// which result families need LF resolution and stop at the first hit.
+// No entry survives a rewind or crosses to a different signature.
+#[derive(Default)]
+pub(crate) struct Catalog {
+    seen: usize,
+    families: HashSet<Id>,
+}
+
+impl Catalog {
+    pub(crate) fn eligible(
+        &mut self,
+        k: &mut Kernel,
+        source: Candidates<'_>,
+        family: Id,
+    ) -> Result<bool, String> {
+        k.tick()?;
+        if self.families.contains(&family) {
+            return Ok(true);
+        }
+        for &object in &source.objects[self.seen..] {
+            let (key, _) = classify(k, object)?;
+            self.seen += 1;
+            if let Some(key) = key {
+                k.tick()?;
+                self.families.insert(key);
+                if key == family {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
 }
 
 pub(crate) struct ProofChoices {

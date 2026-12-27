@@ -252,8 +252,12 @@ fn collect(
         if scoped {
             work.take(args.len())?;
         }
+        let mut used = std::collections::HashSet::new();
+        let mut repeated = false;
+        work.take(args.len())?;
         for x in &args {
             if let Some(&slot) = slots.get(x) {
+                repeated |= !used.insert(slot);
                 linked[slot] = true;
             } else if !visible(*x) {
                 return None;
@@ -262,7 +266,7 @@ fn collect(
         requests
             .entry((head, args.len()))
             .or_insert_with(Vec::new)
-            .push((rows.len(), i, args));
+            .push((rows.len(), i, args, repeated));
         rows.push(Row::new());
         Some(())
     };
@@ -299,7 +303,7 @@ fn collect(
         if k.rigid_head(id).is_none() {
             continue;
         }
-        'need: for (i, goal, args) in needs {
+        'need: for (i, goal, args, repeated) in needs {
             work.take(1 + args.len())?;
             let mut pins = Vec::new();
             for (x, value) in args.iter().zip(&values) {
@@ -307,9 +311,11 @@ fn collect(
                     let Some(&p) = ids.get(value) else {
                         continue 'need;
                     };
-                    work.take(pins.len())?;
-                    if pins.iter().any(|&(b, q)| a == b && p != q) {
-                        continue 'need;
+                    if *repeated {
+                        work.take(pins.len())?;
+                        if pins.iter().any(|&(b, q)| a == b && p != q) {
+                            continue 'need;
+                        }
                     }
                     pins.push((a, p));
                 } else if value != x || !matches!(k.node(*x), Node::Const) {
@@ -364,7 +370,16 @@ impl Problem {
         loop {
             let mut progress = false;
             for row in self.rows.iter_mut().rev() {
-                work.take(row.len() + 1)?;
+                work.take(1)?;
+                if row.len() > 1 {
+                    // A request pins the same slots in every alternative.
+                    // No filtering is possible until a slot has a value.
+                    work.take(row[0].len())?;
+                    if !row[0].iter().any(|&(slot, _)| picks[slot].is_some()) {
+                        continue;
+                    }
+                }
+                work.take(row.len())?;
                 let mut j = 0;
                 while j < row.len() {
                     work.take(row[j].len())?;

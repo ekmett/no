@@ -31,7 +31,7 @@ fn fill(
     source: Candidates<'_>,
     request: Request,
     hint: (
-        Option<crate::lf::Id>,
+        Option<crate::synth::Root<'_>>,
         Option<&mut crate::synth::Cache>,
         Option<&mut crate::solver::Offers>,
     ),
@@ -437,6 +437,9 @@ fn drive(
             let mut key = None;
             let mut bound = None;
             let mut enabled = advise;
+            // One cursor owns this append-only declaration prefix.
+            // Scalar probes restore it before the next candidates call.
+            let mut catalog = crate::relational::Catalog::default();
             let mut slot = 0;
             let mut scalars = offers.cursor();
             let attempt = request.follow(left, retain, |k, goal| match goal {
@@ -453,6 +456,10 @@ fn drive(
                     let hint = enabled
                         .then(|| hints.hint(k, budget, source, slot))
                         .flatten();
+                    let root = advise.then_some(crate::synth::Root {
+                        preferred: hint,
+                        catalog: &mut catalog,
+                    });
                     let continuation =
                         (ordinary && !all && slot == 0 && synthesis && !k.has_classes())
                             .then_some(&mut cache);
@@ -462,7 +469,7 @@ fn drive(
                         k,
                         source,
                         request,
-                        (hint, continuation, extra),
+                        (root, continuation, extra),
                         depth.unwrap_or_default(),
                         d,
                         p,
@@ -1247,6 +1254,42 @@ fn preview_charges_height_retries_and_honors_cancellation() -> Result<(), String
             assert!(spent > 1);
             assert_eq!(k.remaining_steps(), fuel - spent);
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn reached_families_follow_each_checked_prefix() -> Result<(), String> {
+    // A later higher-order peer changes b, then an alias changes a.
+    // The successful lookup for b may stop before reaching that alias.
+    let text = "a : type\nx : a\nb : type\nseed : b\n%synth early : b\n\
+        higher : (a -o a) -o b\n%synth middle : b\n\
+        alias : type = a\nlate : alias\n%synth final : a";
+    let mut input = parser(text)?;
+    let mut kernel = Kernel::new(crate::DEFAULT_STEPS);
+    let mut request = input.synthesis(&mut kernel, false)?.unwrap();
+    let mut left = request.remaining();
+    for middle in ["seed", "higher (x => x)"] {
+        let mut catalog = crate::relational::Catalog::default();
+        let mut visits = 0;
+        request.follow(&mut left, false, |k, goal| {
+            let Obligation::Fill(pending, Request::Synthesize { ty, .. }) = goal else {
+                panic!()
+            };
+            let source = pending.candidates();
+            let expected = crate::relational::eligible(k, source, ty)?;
+            assert_eq!(expected, visits > 0);
+            let normalized = k.whnf(ty)?;
+            let family = k.rigid_head(normalized).unwrap();
+            assert_eq!(catalog.eligible(k, source, family)?, expected);
+            visits += 1;
+            Ok(match visits {
+                1 => Some("seed".into()),
+                2 => Some(middle.into()),
+                _ => None,
+            })
+        })?;
+        assert_eq!(visits, 3);
     }
     Ok(())
 }

@@ -12,7 +12,7 @@ pub(crate) struct Cache {
     entry: Option<Box<(crate::lf::Proposal, Saved)>>,
 }
 pub(in crate::synth) enum Start<'a> {
-    Cold(Option<Id>, Option<&'a mut Cache>),
+    Cold(Option<crate::synth::Root<'a>>, Option<&'a mut Cache>),
     Resume(&'a Saved),
 }
 
