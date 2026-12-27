@@ -1,6 +1,6 @@
 import LFRelativeSubst
 
-/- The relative signatures expose only the fixed void body. Replay
+/- A prefix supplies constant-time global type and body lookups. Replay
    applications with the kernel's unconsumed product and mixed binder
    stack. Check argument and result substitutions before making copies. -/
 namespace No.LFRelative
@@ -8,12 +8,12 @@ set_option autoImplicit false
 open Explicit (Raw)
 open Eliminators (Signature Spine Telescope)
 open Usage (Flow)
-open Meter (Paid reserve normalize)
+open Meter (Paid reserve normalizeAt)
 
 namespace Meter
 
-private def context (globals : Nat → Option Raw) (locals : Telescope) : Signature :=
-  ⟨primitive,globals,locals,1⟩
+private def context (σ : Signature) (locals : Telescope) : Signature :=
+  {σ with locals, fuel := 1}
 
 -- Distinguish a completed negative judgement from a resource failure.
 -- Both positive and negative answers retain exactly the remaining fuel.
@@ -40,11 +40,11 @@ private theorem lambda (s : Signature) (goal body : Raw) (expand : Bool) :
   rw [Signature.check]
   cases Eliminators.aliases s.env s.fuel goal <;> rfl
 
-private def fits (globals : Nat → Option Raw) (locals : Telescope) (goal : Raw)
-    (t : Spine) (fuel : Nat) : Trial fuel ((context globals locals).fit goal t) := do
+private def fits (σ : Signature) (locals : Telescope) (goal : Raw)
+    (t : Spine) (fuel : Nat) : Trial fuel ((context σ locals).fit goal t) := do
   let ⟨(ty,n),a,typed⟩ ← subst t.args t.rest fuel
-  let ⟨(left,m),b,fromTy⟩ ← normalize ty n
-  let ⟨(right,l),c,fromGoal⟩ ← normalize goal m
+  let ⟨(left,m),b,fromTy⟩ ← normalizeAt σ.env ty n
+  let ⟨(right,l),c,fromGoal⟩ ← normalizeAt σ.env goal m
   let answer := if left = right then some t.flow else none
   return ⟨(answer,l),Nat.le_trans c (Nat.le_trans b a),by
     simp only [Signature.fit,Signature.agrees,Spine.ty,context,Option.some.inj typed,
@@ -57,7 +57,9 @@ private def body : Raw → Option Raw
 
 -- A prepaid spine walk only rebuilds the application prefix. Before
 -- contracting the head redex, charge the entire substituted body.
-private def step (g : Nat → Option Raw) (ls : Telescope) :
+-- An atom merely retrieves a body by reference. The next reveal round
+-- reserves the result before exposing another head, even at zero rounds.
+private def step (g : Signature) (ls : Telescope) :
     (t : Raw) → (fuel : Nat) → Trial fuel ((context g ls).headStep t)
   | .app f x,fuel => do
     match h : body f with
@@ -77,7 +79,7 @@ private def step (g : Nat → Option Raw) (ls : Telescope) :
 
 -- Carry the original answer and allowance through a tail call. Each
 -- round checks the entire rebuilt spine before attempting another step.
-private def reveal (g : Nat → Option Raw) (ls : Telescope) (start : Raw) (initial : Nat) :
+private def reveal (g : Signature) (ls : Telescope) (start : Raw) (initial : Nat) :
     (rounds : Nat) → (t : Raw) → (fuel : Nat) → fuel ≤ initial →
     (context g ls).revealed start = (context g ls).reveal rounds t →
     Paid initial (some ((context g ls).revealed start))
@@ -94,7 +96,7 @@ private def reveal (g : Nat → Option Raw) (ls : Telescope) (start : Raw) (init
 
 -- Keep syntactic products delayed. Only a blocked application can spend
 -- fuel on substituting the full result, then on exposing its aliases.
-private def view (g : Nat → Option Raw) (ls : Telescope) (expand : Bool) (p : Spine)
+private def view (g : Signature) (ls : Telescope) (expand : Bool) (p : Spine)
     (fuel : Nat) : Paid fuel (some ((context g ls).view expand p)) := do
   if e : expand then
     match h : product p.rest with
@@ -121,7 +123,7 @@ private def view (g : Nat → Option Raw) (ls : Telescope) (expand : Bool) (p : 
   else return ⟨(p,fuel),Nat.le_refl _,by simp [Signature.view,e]⟩
 
 -- A syntactic product keeps its original pending arguments and cost.
-private theorem view_pi (g : Nat → Option Raw) (ls : Telescope) (expand : Bool) (p : Spine)
+private theorem view_pi (g : Signature) (ls : Telescope) (expand : Bool) (p : Spine)
     (fuel : Nat) {q a b} (hit : p.rest = .pi q a b) :
     (view g ls expand p fuel).map Subtype.val = some (p,fuel) := by
   obtain ⟨rest,args,flow⟩ := p
@@ -161,7 +163,7 @@ private theorem classify_atomic (s : Signature) (t : Raw) (plain : atomic t) :
   cases s.check .universe t <;> rfl
 
 mutual
-private def infer (expand : Bool) (g : Nat → Option Raw) (ls : Telescope) (t : Raw) (fuel : Nat) :
+private def infer (expand : Bool) (g : Signature) (ls : Telescope) (t : Raw) (fuel : Nat) :
     Trial fuel ((context g ls).infer t expand) :=
   match t with
   | .var j => do
@@ -194,22 +196,24 @@ private def infer (expand : Bool) (g : Nat → Option Raw) (ls : Telescope) (t :
           simp only [Signature.infer,hit,Option.bind_eq_bind,Option.bind_some,Option.some.inj seen,push,rest,
             Option.some.inj insert,ok]
           cases arg <;> rfl⟩
+  -- The term preflight has paid for the atom lookup. Its closed type
+  -- stays shared until fits or view charges for a substitution.
   | other => some ⟨((context g ls).infer other expand,fuel),Nat.le_refl _,rfl⟩
 termination_by sizeOf t * 4
 decreasing_by all_goals simp_wf <;> omega
 
-private def checking (expand : Bool) (g : Nat → Option Raw) (ls : Telescope) (goal t : Raw) (fuel : Nat) :
+private def checking (expand : Bool) (g : Signature) (ls : Telescope) (goal t : Raw) (fuel : Nat) :
     Trial fuel ((context g ls).check goal t expand) :=
   match t with
   | .lam body => do
-    let ⟨(prod,n),a,typed⟩ ← normalize goal fuel
+    let ⟨(prod,n),a,typed⟩ ← normalizeAt g.env goal fuel
     match hit : product prod with
     | none => return ⟨(none,n),a,by simp [lambda,context,Option.some.inj typed,hit]⟩
     | some (q,dom,cod) =>
       let ⟨(u,m),b,ok⟩ ← checking expand g ((q,dom)::ls) cod body n
       return ⟨(u.map (Quantitative.scope q),m),Nat.le_trans b a,by
         simp only [lambda,context,Option.some.inj typed,hit,Option.bind_eq_bind,Option.bind_some]
-        rw [show (⟨primitive,g,(q,dom)::ls,1⟩ : Signature) = context g ((q,dom)::ls) from rfl,ok]
+        rw [show (⟨g.env,g.globals,(q,dom)::ls,1⟩ : Signature) = context g ((q,dom)::ls) from rfl,ok]
         cases u <;> rfl⟩
   | other => do
     if plain : neutral other then
@@ -227,7 +231,7 @@ decreasing_by all_goals simp_wf <;> omega
 
 -- Classify a product one domain at a time. The same signature is
 -- extended only in its codomain, keeping the original binder grade.
-private def classify (g : Nat → Option Raw) (ls : Telescope) (t : Raw) (fuel : Nat) :
+private def classify (g : Signature) (ls : Telescope) (t : Raw) (fuel : Nat) :
     Trial fuel ((context g ls).formed t) :=
   match t with
   | .universe => some ⟨(some .kind,fuel),Nat.le_refl _,by
@@ -251,7 +255,7 @@ private def classify (g : Nat → Option Raw) (ls : Telescope) (t : Raw) (fuel :
 termination_by sizeOf t * 4 + 2
 decreasing_by all_goals simp_wf <;> omega
 
-private def argument (expand : Bool) (g : Nat → Option Raw) (ls : Telescope)
+private def argument (expand : Bool) (g : Signature) (ls : Telescope)
     (rest a x : Raw) (fuel : Nat) :
     Trial fuel ((context g ls).argument expand rest a x) := do
   if h : Signature.asProduct expand rest a x then
@@ -275,7 +279,7 @@ private def Preserves {α : Type} {fuel : Nat} {a b : Option α}
   ∀ {u n} (proof : n ≤ fuel ∧ a = some u), strict = some ⟨(some u,n),proof⟩ →
     expanded.map Subtype.val = some (some u,n)
 
-variable {g : Nat → Option Raw}
+variable {g : Signature}
 
 private theorem accepted {t : Raw} (ne : ∀ body, t = .lam body → False)
     {ls : Telescope} {fuel : Nat}
@@ -383,7 +387,7 @@ private theorem bare {t : Raw} {ls : Telescope} {fuel : Nat}
     simp [infer] at hit ⊢
     exact ⟨Signature.infer_expand hit.1,hit.2⟩
 
-private theorem keep (g : Nat → Option Raw) (t : Raw) (ls : Telescope) (fuel : Nat) :
+private theorem keep (g : Signature) (t : Raw) (ls : Telescope) (fuel : Nat) :
     Preserves (infer false g ls t fuel) (infer true g ls t fuel) ∧
       ∀ a, Preserves (checking false g ls a t fuel) (checking true g ls a t fuel) := by
   induction t generalizing ls fuel with
@@ -422,26 +426,33 @@ private theorem keep (g : Nat → Option Raw) (t : Raw) (ls : Telescope) (fuel :
       accepted (by intros; contradiction) (bare (by intro _ _ e; cases e))⟩
 
 
-private def formation (g : Nat → Option Raw) (ls : Telescope) (t : Raw) (fuel : Nat) :
+private def formation (g : Signature) (ls : Telescope) (t : Raw) (fuel : Nat) :
     Paid fuel ((context g ls).formed t) := do
   let ⟨(some c,n),le,ok⟩ ← classify g ls t fuel | failure
   return ⟨(c,n),le,ok⟩
 
 end Meter
 
-def formed (rows : Array Entry) (stop : Nat) (ty : Raw) (fuel : Nat) :
+private def forming (σ : Signature) (ty : Raw) (fuel : Nat) :
     Option (Kernel.Class × Nat) := do
   let left ← reserve ty fuel
-  return (← Meter.formation (arrayPrefix rows stop).globals [] ty left.val).val
+  return (← Meter.formation σ [] ty left.val).val
 
 -- An open operand is checked in the caller's mixed telescope, with
 -- the same preflight as a complete submitted term.
-def tryCheckOpen (rows : Array Entry) (locals : Telescope) (goal term : Raw) (fuel : Nat)
+private def trying (σ : Signature) (locals : Telescope) (goal term : Raw) (fuel : Nat)
     (expand : Bool := false) :
     Option (Option Flow × Nat) := do
   let initial ← reserve term fuel
   let left ← reserve goal initial.val
-  return (← Meter.checking expand (arrayPrefix rows rows.size).globals locals goal term left.val).val
+  return (← Meter.checking expand σ locals goal term left.val).val
+
+def formed (rows : Array Entry) (stop : Nat) (ty : Raw) (fuel : Nat) :=
+  forming (arrayPrefix rows stop) ty fuel
+
+def tryCheckOpen (rows : Array Entry) (locals : Telescope) (goal term : Raw) (fuel : Nat)
+    (expand : Bool := false) :=
+  trying (arrayPrefix rows rows.size) locals goal term fuel expand
 
 def checkOpen (rows : Array Entry) (locals : Telescope) (goal term : Raw) (fuel : Nat)
     (expand : Bool := false) :
@@ -456,8 +467,8 @@ def check (rows : Array Entry) (goal term : Raw) (fuel : Nat)
 variable {rows : Array Entry} {stop fuel left : Nat} {ty goal term : Raw}
     {c : Kernel.Class} {u : Flow} {expand : Bool}
 
-private theorem formed_ok (ok : formed rows stop ty fuel = some (c,left)) :
-    (arrayPrefix rows stop).formed ty = some c ∧ left < fuel := by
+private theorem forming_ok {σ : Signature} (ok : forming σ ty fuel = some (c,left)) :
+    (Meter.context σ []).formed ty = some c ∧ left < fuel := by
   obtain ⟨⟨n,paid⟩,_,next⟩ := Option.bind_eq_some_iff.mp ok
   obtain ⟨⟨_,le,eq⟩,_,done⟩ := Option.bind_eq_some_iff.mp next
   cases done
@@ -465,15 +476,20 @@ private theorem formed_ok (ok : formed rows stop ty fuel = some (c,left)) :
 
 -- Even a mismatch is a completed kernel answer. Never continue
 -- catalog construction after resource exhaustion.
-theorem tryCheckOpen_ok {locals : Telescope} {out : Option Flow}
-    (ok : tryCheckOpen rows locals goal term fuel expand = some (out,left)) :
-    ({arrayPrefix rows rows.size with locals} : Signature).check goal term expand = out ∧
+private theorem trying_ok {σ : Signature} {locals : Telescope} {out : Option Flow}
+    (ok : trying σ locals goal term fuel expand = some (out,left)) :
+    (Meter.context σ locals).check goal term expand = out ∧
       left < fuel := by
   obtain ⟨⟨n,paid⟩,_,next⟩ := Option.bind_eq_some_iff.mp ok
   obtain ⟨⟨m,spent⟩,_,rest⟩ := Option.bind_eq_some_iff.mp next
   obtain ⟨⟨_,le,eq⟩,_,done⟩ := Option.bind_eq_some_iff.mp rest
   cases done
   exact ⟨eq,Nat.lt_of_le_of_lt le (Nat.lt_trans spent paid)⟩
+
+theorem tryCheckOpen_ok {locals : Telescope} {out : Option Flow}
+    (ok : tryCheckOpen rows locals goal term fuel expand = some (out,left)) :
+    ({arrayPrefix rows rows.size with locals} : Signature).check goal term expand = out ∧
+      left < fuel := trying_ok ok
 
 theorem checkOpen_iff {locals : Telescope} :
     checkOpen rows locals goal term fuel expand = some (u,left) ↔
@@ -496,7 +512,7 @@ theorem tryCheckOpen_expand {locals : Telescope}
   obtain ⟨n,paid,next⟩ := Option.bind_eq_some_iff.mp next
   obtain ⟨⟨_,proof⟩,run,eq⟩ := Option.bind_eq_some_iff.mp next
   cases eq
-  unfold tryCheckOpen
+  unfold tryCheckOpen trying
   simp only [read,paid,Option.bind_eq_bind,Option.bind_some]
   obtain ⟨_,seen,eq⟩ := Option.map_eq_some_iff.mp ((Meter.keep _ _ _ _).2 goal proof run)
   rw [seen,Option.bind_some]
@@ -530,14 +546,14 @@ theorem checkOpen_less {locals : Telescope}
 #print axioms checkOpen_less
 
 theorem formed_eq (ok : formed rows stop ty fuel = some (c,left)) :
-    (arrayPrefix rows stop).formed ty = some c := (formed_ok ok).1
+    (arrayPrefix rows stop).formed ty = some c := (forming_ok ok).1
 
 theorem check_eq (ok : check rows goal term fuel expand = some (u,left)) :
     (arrayPrefix rows rows.size).check goal term expand = some u :=
   (tryCheckOpen_ok ((checkOpen_iff (locals:=[])).mp ok)).1
 
 theorem formed_less (ok : formed rows stop ty fuel = some (c,left)) :
-    left < fuel := (formed_ok ok).2
+    left < fuel := (forming_ok ok).2
 
 theorem check_less (ok : check rows goal term fuel expand = some (u,left)) :
     left < fuel := (tryCheckOpen_ok ((checkOpen_iff (locals:=[])).mp ok)).2
@@ -547,7 +563,7 @@ open EventText.CoreReduct (dimensions)
 
 -- Successful checks have already scanned the complete input trees and
 -- set aside the same number of units for their checking traversal.
-theorem formed_cost (ok : formed rows stop ty fuel = some (c,left)) :
+private theorem forming_cost {σ : Signature} (ok : forming σ ty fuel = some (c,left)) :
     left + 2*(dimensions ty).1 ≤ fuel := by
   obtain ⟨⟨n,_⟩,hit,next⟩ := Option.bind_eq_some_iff.mp ok
   obtain ⟨⟨_,le,_⟩,_,done⟩ := Option.bind_eq_some_iff.mp next
@@ -555,9 +571,9 @@ theorem formed_cost (ok : formed rows stop ty fuel = some (c,left)) :
   rw [((Meter.reserve_cost ..).2 hit).1]
   exact Nat.add_le_add_right le _
 
-theorem check_cost (ok : check rows goal term fuel expand = some (u,left)) :
+private theorem trying_cost {σ : Signature}
+    (ok : trying σ [] goal term fuel expand = some (some u,left)) :
     left + 2*(dimensions goal).1 + 2*(dimensions term).1 ≤ fuel := by
-  have ok := (checkOpen_iff (locals:=[])).mp ok
   obtain ⟨⟨n,_⟩,first,next⟩ := Option.bind_eq_some_iff.mp ok
   obtain ⟨⟨m,_⟩,second,rest⟩ := Option.bind_eq_some_iff.mp next
   obtain ⟨⟨_,le,_⟩,_,done⟩ := Option.bind_eq_some_iff.mp rest
@@ -567,6 +583,72 @@ theorem check_cost (ok : check rows goal term fuel expand = some (u,left)) :
   rw [h,k]
   exact Nat.add_le_add_right (Nat.add_le_add_right le _) _
 
+theorem formed_cost (ok : formed rows stop ty fuel = some (c,left)) :
+    left + 2*(dimensions ty).1 ≤ fuel := forming_cost ok
+
+theorem check_cost (ok : check rows goal term fuel expand = some (u,left)) :
+    left + 2*(dimensions goal).1 + 2*(dimensions term).1 ≤ fuel :=
+  trying_cost ((checkOpen_iff (locals:=[])).mp ok)
+
+-- A complete prefix may also supply transparent bodies for previously
+-- introduced globals. The caller constructs these tables in declaration
+-- order. The checking path itself stays closed, with one alias layer.
+def formedAt (σ : Signature) (ty : Raw) (fuel : Nat) : Option (Kernel.Class × Nat) := do
+  guard (σ.fuel = 1 ∧ σ.locals = [])
+  forming σ ty fuel
+
+def checkAt (σ : Signature) (goal term : Raw) (fuel : Nat) : Option (Flow × Nat) := do
+  guard (σ.fuel = 1 ∧ σ.locals = [])
+  let (some u,left) ← trying σ [] goal term fuel true | failure
+  return (u,left)
+
+variable {σ : Signature}
+
+private theorem closed (ok : σ.fuel = 1 ∧ σ.locals = []) : Meter.context σ [] = σ := by
+  simp only [Meter.context,← ok.1,← ok.2]
+
+private theorem checkedAt (ok : checkAt σ goal term fuel = some (u,left)) :
+    (σ.fuel = 1 ∧ σ.locals = []) ∧ trying σ [] goal term fuel true = some (some u,left) := by
+  simp [checkAt,guard,Option.bind_eq_some_iff] at ok
+  obtain ⟨fixed,out,n,run,result⟩ := ok
+  cases out with
+  | none => contradiction
+  | some v => cases result; exact ⟨fixed,run⟩
+
+theorem formedAt_ok (ok : formedAt σ ty fuel = some (c,left)) :
+    σ.formed ty = some c ∧ left < fuel := by
+  simp [formedAt,guard,Option.bind_eq_some_iff] at ok
+  simpa only [closed ok.1] using forming_ok ok.2
+
+theorem checkAt_ok (ok : checkAt σ goal term fuel = some (u,left)) :
+    σ.check goal term true = some u ∧ left < fuel := by
+  obtain ⟨fixed,run⟩ := checkedAt ok
+  simpa only [closed fixed] using trying_ok run
+
+theorem formedAt_cost (ok : formedAt σ ty fuel = some (c,left)) :
+    σ.fuel = 1 ∧ σ.locals = [] ∧ left + 2*(dimensions ty).1 ≤ fuel := by
+  simp [formedAt,guard,Option.bind_eq_some_iff] at ok
+  exact ⟨ok.1.1,ok.1.2,forming_cost ok.2⟩
+
+theorem checkAt_cost (ok : checkAt σ goal term fuel = some (u,left)) :
+    σ.fuel = 1 ∧ σ.locals = [] ∧
+      left + 2*(dimensions goal).1 + 2*(dimensions term).1 ≤ fuel := by
+  obtain ⟨⟨depth,empty⟩,run⟩ := checkedAt ok
+  exact ⟨depth,empty,trying_cost run⟩
+
+-- The original primitive context still uses exactly the same charges.
+theorem formedAt_array (rows : Array Entry) (stop : Nat) (ty : Raw) (fuel : Nat) :
+    formedAt (arrayPrefix rows stop) ty fuel = formed rows stop ty fuel := rfl
+
+theorem checkAt_array (rows : Array Entry) (goal term : Raw) (fuel : Nat) :
+    checkAt (arrayPrefix rows rows.size) goal term fuel = check rows goal term fuel true := rfl
+
+#print axioms formedAt_ok
+#print axioms checkAt_ok
+#print axioms formedAt_cost
+#print axioms checkAt_cost
+#print axioms formedAt_array
+#print axioms checkAt_array
 #print axioms formed_cost
 #print axioms check_cost
 #print axioms formed_eq

@@ -75,39 +75,42 @@ private def applyOne (x : Raw) (fuel : Nat) : (f : Raw) → Paid fuel (some (con
   | .lam b => subst [x] b fuel
   | f => some ⟨(contract f x,fuel),Nat.le_refl _,rfl⟩
 
--- A full input scan was prepaid by normalize. A beta step may still
+-- A full input scan was prepaid by normalizeAt. A beta step may still
 -- create a new lambda for a later application, so check every such
 -- substitution separately before making any copies.
-private def walk : (t : Raw) → (fuel : Nat) → Paid fuel (some (aliases primitive 1 t))
+private def walk (p : Eliminators.Prefix) : (t : Raw) → (fuel : Nat) → Paid fuel (some (aliases p 1 t))
   | .app f x,fuel => do
-    let ⟨(head,n),a,left⟩ ← walk f fuel
-    let ⟨(arg,m),b,right⟩ ← walk x n
+    let ⟨(head,n),a,left⟩ ← walk p f fuel
+    let ⟨(arg,m),b,right⟩ ← walk p x n
     let ⟨(ty,r),c,out⟩ ← applyOne arg m head
     return ⟨(ty,r),Nat.le_trans c (Nat.le_trans b a),by
       rw [aliases,Option.some.inj left,Option.some.inj right]
       exact out⟩
   | .pi q x y,fuel => do
-    let ⟨(dom,n),a,left⟩ ← walk x fuel
-    let ⟨(cod,m),b,right⟩ ← walk y n
+    let ⟨(dom,n),a,left⟩ ← walk p x fuel
+    let ⟨(cod,m),b,right⟩ ← walk p y n
     return ⟨(.pi q dom cod,m),Nat.le_trans b a,by
       rw [aliases,Option.some.inj left,Option.some.inj right]⟩
   | .both x y,fuel => do
-    let ⟨(l,n),a,left⟩ ← walk x fuel
-    let ⟨(r,m),b,right⟩ ← walk y n
+    let ⟨(l,n),a,left⟩ ← walk p x fuel
+    let ⟨(r,m),b,right⟩ ← walk p y n
     return ⟨(.both l r,m),Nat.le_trans b a,by
       rw [aliases,Option.some.inj left,Option.some.inj right]⟩
   | .neg x,fuel => do
-    let ⟨(t,n),a,left⟩ ← walk x fuel
+    let ⟨(t,n),a,left⟩ ← walk p x fuel
     return ⟨(.neg t,n),a,by rw [aliases,Option.some.inj left]⟩
-  | t,fuel => some ⟨(aliases primitive 1 t,fuel),Nat.le_refl _,rfl⟩
+  | t,fuel => some ⟨(aliases p 1 t,fuel),Nat.le_refl _,rfl⟩
 
 -- Check both before the alias walk and before inspecting its result.
 -- In particular, equality on a folded DAG must pay for the full tree.
-def normalize (t : Raw) (fuel : Nat) : Paid fuel (some (aliases primitive 1 t)) := do
+def normalizeAt (p : Eliminators.Prefix) (t : Raw) (fuel : Nat) : Paid fuel (some (aliases p 1 t)) := do
   let ⟨n,start⟩ ← reserve t fuel
-  let ⟨(a,m),le,eq⟩ ← walk t n
+  let ⟨(a,m),le,eq⟩ ← walk p t n
   let ⟨r,final⟩ ← reserve a m
   return ⟨(a,r),Nat.le_trans (Nat.le_of_lt final) (Nat.le_trans le (Nat.le_of_lt start)),eq⟩
+
+def normalize (t : Raw) (fuel : Nat) : Paid fuel (some (aliases primitive 1 t)) :=
+  normalizeAt primitive t fuel
 
 open EventText.CoreReduct (visitCost visit_cost)
 
@@ -216,9 +219,9 @@ theorem subst_cost (args : List Raw) (body : Raw) (fuel : Nat) :
           exact Nat.le_trans (Nat.add_le_add_left le _) (Nat.le_of_eq this.1)
         · rw [Nat.add_zero]; omega
 
-theorem normalize_cost {t fuel result left}
-    (ok : (normalize t fuel).map Subtype.val = some (result,left)) :
-    result = aliases primitive 1 t ∧
+theorem normalizeAt_cost {p t fuel result left}
+    (ok : (normalizeAt p t fuel).map Subtype.val = some (result,left)) :
+    result = aliases p 1 t ∧
     (dimensions result).1 ≤ 32768 ∧ (dimensions result).2 ≤ 256 ∧
     left + 2*(dimensions result).1 + 2*(dimensions t).1 ≤ fuel := by
   obtain ⟨_,hit,done⟩ := Option.map_eq_some_iff.mp ok
@@ -232,6 +235,38 @@ theorem normalize_cost {t fuel result left}
   dsimp only at h k le
   exact ⟨(Option.some.inj eq).symm,k.2.1,k.2.2,by omega⟩
 
+theorem normalize_cost {t fuel result left}
+    (ok : (normalize t fuel).map Subtype.val = some (result,left)) :
+    result = aliases primitive 1 t ∧
+    (dimensions result).1 ≤ 32768 ∧ (dimensions result).2 ≤ 256 ∧
+    left + 2*(dimensions result).1 + 2*(dimensions t).1 ≤ fuel :=
+  normalizeAt_cost ok
+
+-- A one-step atom lookup shares the stored body. The initial traversal
+-- pays for the lookup and the result is scanned before it is compared.
+theorem normalizeAt_atom {p : Eliminators.Prefix} {i b fuel result left}
+    (body : p.body i = some b)
+    (ok : (normalizeAt p (.atom i) fuel).map Subtype.val = some (result,left)) :
+    result = b ∧ fuel = left + 2*(dimensions b).1 + 2 := by
+  have same : aliases p 1 (.atom i) = b := by
+    simp [aliases,expose,Eliminators.spine,body,Eliminators.apps]
+  obtain ⟨_,hit,done⟩ := Option.map_eq_some_iff.mp ok
+  obtain ⟨⟨n,a⟩,first,more⟩ := Option.bind_eq_some_iff.mp hit
+  obtain ⟨⟨⟨v,m⟩,le,eq⟩,found,rest⟩ := Option.bind_eq_some_iff.mp more
+  rw [walk] at found <;> try (intros; contradiction)
+  cases found
+  obtain ⟨⟨r,paid⟩,last,out⟩ := Option.bind_eq_some_iff.mp rest
+  cases out
+  cases done
+  have h := (reserve_cost ..).2 first
+  have k := (reserve_cost ..).2 last
+  dsimp only at h k
+  rw [same] at k ⊢
+  have one : (dimensions (.atom i)).1 = 1 := rfl
+  exact ⟨rfl,by omega⟩
+
+#print axioms normalizeAt_cost
+#print axioms normalizeAt_atom
 #print axioms reserve_cost
 #print axioms subst_cost
 #print axioms normalize_cost
