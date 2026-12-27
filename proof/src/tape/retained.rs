@@ -306,6 +306,17 @@ mod tests {
             assert!(q.requests().all(|(_, _, c)| c == [ZERO; 3]));
         }
 
+        // No private product cuts. The full-width policy declines the
+        // scale, while a derived bound makes it safe to omit. Both
+        // equalities consume weights. The intervening lt stays exact.
+        let p = Plan::parse("NO-NAT-1 16\nv\nk 2\nv\nmul 0 1 2\neq 2 2\nlt 0 1\neq 2 2\n")?;
+        for (policy, start) in [(Full, 0), (Derived, 1)] {
+            let layout = p.retained(policy)?;
+            let rows = [0, 1, 3];
+            assert!(layout.ring_rows().eq(rows[start..].iter().copied()));
+            compare(&layout, &f, &layout.pack("$values 1 2")?)?;
+        }
+
         // Zero-byte cuts still occupy coordinates. No variable gets
         // promoted to a public literal by a zero capacity.
         let p = Plan::parse("NO-NAT-1 16\nv\nk 0\nv\nv\nmul 0 0 2\nle 0 1\nadd 0 2 3\n")?;

@@ -322,9 +322,11 @@ impl<'a> Tape<'a> {
     }
 
     fn steps(&self, layout: Layout) -> impl DoubleEndedIterator<Item = Step<'a>> + '_ {
+        // Filter before applying the layout. An affine definition still
+        // needs a step even when its original ring row will be omitted.
         (0..self.graph.gates.len())
+            .filter(|&i| self.graph.gates[i].row().is_some())
             .map(move |i| self.step(layout, i))
-            .filter(|s| s.affine || s.row.is_some())
     }
 
     /// Select the same rows from the expanded record for direct checking.
@@ -656,10 +658,15 @@ impl<'a> Tape<'a> {
         mut products: &[changes::Product],
         mut private: impl FnMut(usize, [Element; 3]) -> Option<Element>,
     ) -> Result<([Element; 5], usize), String> {
+        // Only product cuts can introduce private slopes into a seed.
+        // Use the public tape shape, even if this trial has no corrections.
+        let public_seeds = self.slots == self.supplied;
         let accumulate = |target: &mut [Element], seed: [Element; 3], scale| {
             if scale != ZERO {
                 for (a, w) in target.iter_mut().zip(seed) {
-                    *a = f.add(*a, f.mul(w, scale));
+                    if !public_seeds || w != ZERO {
+                        *a = f.add(*a, f.mul(w, scale));
+                    }
                 }
             }
         };
@@ -871,6 +878,21 @@ mod tests {
             .rows(Layout::Residual, &f, &compact)
             .unwrap()
             .eq(expected));
+        // A zero seed still retires every live private input exactly
+        // once. Only 0 and the supplied destination 4 qualify here.
+        for layout in [Layout::Expanded, Layout::Residual] {
+            let weights = std::iter::repeat_n(ZERO, tape.committed(layout).count());
+            let mut retired = Vec::new();
+            let (bias, _) = tape
+                .coefficients(layout, &f, weights, |id, seed| {
+                    assert_eq!(seed, [ZERO; 3]);
+                    retired.push(id);
+                })
+                .unwrap();
+            assert_eq!(bias, [ZERO; 5]);
+            retired.sort_unstable();
+            assert_eq!(retired, [0, 4]);
+        }
         check_laws(&f, &graph, words);
     }
 
