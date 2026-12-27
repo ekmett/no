@@ -1,6 +1,8 @@
 //! Verifier-owned replay boundaries. A supplied binding may occur in every
 //! later declaration. Check the preceding declarations once, then suspend
 //! at the already typed request. Query-only entries can freeze all goals.
+#[path = "scalar_facts.rs"]
+mod scalar_facts;
 use super::publication::Publication;
 use super::{
     cursor, evidence, Binding, Candidates, Certificate, Checked, CheckedImports, Declaration,
@@ -221,6 +223,8 @@ pub enum ScalarTest {
     Above(crate::number::Word),
     Different(crate::number::Word),
     Equal(crate::number::Word),
+    // A checked direct fact suggests a point, never a restriction.
+    Point(crate::number::Word, usize),
     // The other operand is a position in this run, never a kernel ID.
     LessThan(usize),
     Apart(usize),
@@ -440,7 +444,15 @@ impl Parser {
                         return Ok(1);
                     }
                 }
-                Ok(Declaration::Await(_)) => return Ok(limits.len()),
+                Ok(Declaration::Await(next)) => {
+                    let Request::Synthesize { ty, .. } = next.request else {
+                        return Ok(limits.len());
+                    };
+                    let observed = scalar_facts::Demands::next(k, &slots, ty)?;
+                    observed.collect(k, input.candidates(), &mut limits)?;
+                    blocked = Some(limits.len());
+                    break;
+                }
                 Err(_) => {
                     k.check_budget()?;
                     let Some((term, ty)) = failed else {
@@ -471,14 +483,18 @@ impl Parser {
             // candidates or authorize an answer.
             let lowered = cursor::finalize(input, k, |input, k| {
                 input.finish_program(k)?;
+                let mut observed = scalar_facts::Demands::default();
                 for q in &input.program.queries {
                     k.tick()?;
                     if let Some((id, limit)) = ScalarTest::reached(k, q, &slots) {
                         if let Some(&slot) = slots.get(&id) {
                             limits[slot].1.push(limit);
                         }
+                    } else {
+                        observed.query(k, &slots, q)?;
                     }
                 }
+                observed.collect(k, input.candidates(), &mut limits)?;
                 Ok(None::<()>)
             });
             if lowered.is_err() {

@@ -80,6 +80,7 @@ pub(super) fn project(
         let mut w = 1;
         for test in tests.iter_mut() {
             match test {
+                Point(n, _) => *n = copy(k, pool, None, &mut w, *n)?,
                 LessThan(j) => vertex.outgoing.push(*j),
                 Apart(j) => unequal.push((i, *j)),
                 Above(n) | Below(n) | Different(n) | Equal(n) => {

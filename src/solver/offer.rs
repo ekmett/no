@@ -40,7 +40,7 @@ fn impose(domain: &mut Domain, pool: &mut Pool, test: ScalarTest, n: Word) -> bo
             domain.lower(pool, n);
             domain.upper(pool, n);
         }
-        LessThan(_) | Apart(_) => unreachable!(),
+        LessThan(_) | Apart(_) | Point(..) => unreachable!(),
     }
     true
 }
@@ -90,7 +90,7 @@ impl OfferRun {
                 let pool = run.pool.get_or_insert_with(Pool::new);
                 let mut width = 1;
                 for test in &mut tests {
-                    let (Above(n) | Below(n) | Equal(n) | Different(n)) = test else {
+                    let (Above(n) | Below(n) | Equal(n) | Different(n) | Point(n, _)) = test else {
                         unreachable!()
                     };
                     *n = copy(k, pool, None, &mut width, *n)?;
@@ -134,8 +134,8 @@ impl OfferRun {
     }
 }
 
-// At most three contributions, in order: the original window, the
-// additional ranks from propagation, and one shifted point. Ranks
+// The original window, additional propagated ranks, one shifted
+// point and sparse observations from direct facts, in that order. Ranks
 // are local to each run, so earlier positions never have to move.
 #[derive(Default)]
 struct Menu(Vec<RankedRuns>);
@@ -237,7 +237,19 @@ impl Offers {
         }
         let mut holes = Vec::new();
         let mut width = 1;
+        let mut points = Vec::new();
+        let mut best = None;
+        let mut support = 0;
         for &bound in limits {
+            if let Point(n, count) = bound {
+                let point = copy(k, &mut pool, from, &mut width, n)?;
+                if count > support {
+                    support = count;
+                    best = Some(point);
+                }
+                points.push(point);
+                continue;
+            }
             let (Above(n) | Below(n) | Equal(n) | Different(n)) = bound else {
                 unreachable!()
             };
@@ -248,17 +260,19 @@ impl Offers {
         }
         // Preserve different expressions at the same numeric value.
         // Only an actual prior numeral owns the corresponding literal.
+        let start = holes.len();
         for &id in prior.iter() {
             if let Node::Num(n) = k.node(id) {
                 holes.push(copy(k, &mut pool, None, &mut width, n)?);
             }
         }
+        let earlier = start..holes.len();
         // The original scalar window has priority over arithmetic
         // hints. A full window already owns every supported literal.
         // A wider domain may have offered a single endpoint. Preserve
         // it even if a named comparison could violate the new bounds.
         let mut menu = Menu::default();
-        if !limits.is_empty() {
+        if limits.len() > points.len() {
             Self::charge_window(k, holes.len(), width)?;
             domain.exclude(&holes);
             if let Some(initial) = Self::rank(&mut pool, &domain, &holes) {
@@ -295,6 +309,25 @@ impl Offers {
                 let single = RankedRuns::excluding(&mut pool, (n, n), std::iter::empty())
                     .ok_or("invalid scalar singleton")?;
                 preferred = Some(menu.admit(k, &mut pool, width, single)?);
+            }
+        }
+        if !points.is_empty() {
+            // Preserve original ranks and named proofs, even if a
+            // comparison can be proved contrary to arithmetic.
+            let work = points.len().saturating_mul(
+                5 + menu.len().max(1).ilog2() as usize + points.len().ilog2() as usize,
+            );
+            k.charge(prior.len().saturating_add(work.saturating_mul(width)));
+            k.check_budget()?;
+            let known: std::collections::HashSet<_> = holes[earlier].iter().copied().collect();
+            let mark = pool.mark();
+            points.retain(|n| !known.contains(n) && menu.rank(&mut pool, *n).is_none());
+            pool.rewind(mark);
+            if !points.is_empty() {
+                menu.0.push(RankedRuns::points(&pool, points));
+            }
+            if preferred.is_none() {
+                preferred = best.and_then(|n| menu.rank(&mut pool, n));
             }
         }
         Ok((menu.len() != 0).then_some(Self {

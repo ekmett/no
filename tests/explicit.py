@@ -2910,20 +2910,20 @@ a : p [0,1,1] [-0,of_nat 1,of_nat 1] [-1,-1,-1]
         producer.write_text("private : nat\n%rule bad : test (p pick) private\n%query test _ _\n")
         run(no, *emit, reject=True)
 
-        # Only recipient declarations can supply a number. A later
-        # fact has a valid manual witness but need not expose a search
-        # choice. The fixed assertion supplies one without a query.
+        # A reached family exposes a later fact in the receiver's own
+        # declarations. A fixed assertion can also work without a query.
         opaque = "%synth n : nat\nmark : nat -> type\nlater : mark 37\n"
         producer.write_text("%rule offer : send (mark n) later\n%query send _ _\n")
         expected.write_text(opaque + "%query mark n\n")
         manual = "n = 37\n%check later : mark n"
         exact = compile_proof(expected, manual)
         signature.write_text(expected.read_text())
-        attempt = invoke(no, *emit)
-        if attempt.returncode:
-            assert attempt.returncode == 2 and not attempt.stdout and "unresolved" in attempt.stderr
-        else:
-            assert compile_proof(signature, attempt.stdout) == exact
+        assert run(no, "--proof-graph", signature) == exact
+        assert compile_proof(signature, run(no, *emit)) == exact
+        # A proof request at that same goal works without any query.
+        signature.write_text(opaque + "%synth evidence : mark n\n")
+        assert run(no, "--proof-graph", signature) == compile_proof(
+            signature, "n = 37\nevidence = later")
         signature.write_text(opaque + "%check later : mark n\n")
         expected.write_text(signature.read_text() + "%query mark n\n")
         assert compile_proof(expected, run(no, *emit)) == compile_proof(expected, manual)

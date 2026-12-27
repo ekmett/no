@@ -356,6 +356,19 @@ impl RankedRuns {
         Some(Self(index.into_boxed_slice()))
     }
 
+    pub(crate) fn points(p: &Pool, points: Vec<Word>) -> Self {
+        let mut images: Vec<_> = points.into_iter().map(|n| Span(n, n)).collect();
+        order(p, &mut images);
+        images.dedup();
+        Self(
+            images
+                .into_iter()
+                .enumerate()
+                .map(|(i, s)| (s.0, i + 1))
+                .collect(),
+        )
+    }
+
     #[cfg(test)]
     pub(crate) fn union(
         p: &mut Pool,

@@ -459,9 +459,33 @@ with tempfile.TemporaryDirectory() as d:
         run("--proof", sample, reject=True)
         run("--proof-graph", sample, reject=True)
 
-    # Neither a later fact nor an unrelated comparison supplies a digit.
+    # An unrelated comparison never asks for the later fact.
     sample.write_text(late + "p : nat -> type\nlater : p 37\n%query lt 5 10")
     run("--proof", sample, reject=True)
+    # The same two numeric slots occur under several direct facts.
+    # The fixed tag and repeated index must match; sharing a value
+    # still leaves both proofs of it available.
+    sig = ("tag : type\nred : tag\nblue : tag\n%synth n : nat\n%synth m : int\n"
+           "p : tag -> nat -> nat -> int -> type\n"
+           "wrong : p blue 1 1 (-8)\nmismatch : p red 1 2 (-1)\n"
+           "a : p red 37 37 (-3)\nb : p red 38 38 (-2)\nc : p red 37 37 (-3)\n")
+    goal = "p red n n m"
+    sample.write_text(sig + "%query " + goal)
+    expected = []
+    for who, x, y in [("a",37,-3), ("b",38,-2), ("c",37,-3)]:
+        proof.write_text(f"n = {x}\nm = {y}\n%check {who} : {goal}\n")
+        expected.append(run("--compile-proof", proof, sample))
+    rows = run("--bit-depth", "10", sample).splitlines()
+    bits = [row.split()[0] for row in rows if ") n = " in row]
+    actual = [run("--range", "--bits", b, "--proof-graph", sample) for b in bits]
+    assert sorted(actual) == sorted(expected)
+    assert run("--proof-graph", sample) in expected and rows[-1] == "unresolved"
+    sample.write_text(sig+"q : nat -> type\nonly : q 38\n%query "+goal+"\n%query q n")
+    witness = run("--proof", sample)
+    assert witness.startswith("n = 38\nm = -2\n")
+    proof.write_text(witness)
+    run("--verify-proof", proof, sample)
+
     # Existing names and equal-valued literals are distinct checked
     # terms. A literal from a prior fact already has its own path.
     comparison = "%query lt 36 n\n%query lt n 38"
