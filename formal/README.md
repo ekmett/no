@@ -1200,6 +1200,29 @@ term share [32,768 × 256 work units](LFRelativeBounds.lean) for
 traversals, comparisons and copying. This budget is independent of
 Rust's `--steps`. Exceeding it leaves the judgment open.
 
+#### Several bindings in one graph
+
+A [sequence](LFRelativeSequence.lean) shares a single chronological
+namespace for declarations and goals. It ends in a goal and has at
+most 4,097 entries including that goal. The [reader](LFRelativeRoots.lean)
+checks every `bind` against its own original addresses. The same term
+can occur at multiple roots. A later `def` for an earlier goal
+must reference the exact type and body addresses of that binding.
+[Authentication](LFRelativeRootsSound.lean) covers one postorder over
+all the roots and limits visibility at each declaration. The graph
+budget counts up to 16,384 lines including the bindings. Repeated
+root inspections share a separate 32,768 × 256 allowance.
+
+[Relative checking](LFRelativeChain.lean) shares the formation and
+application work allowance across the entire sequence. Each term
+starts and ends with empty linear resources. [`Certificate.binding`](LFRelativeChainSound.lean)
+recovers the prefix before a chosen root, with transparent bodies
+exactly at the earlier checked goals. Type comparison can unfold one
+layer of a synthesized definition even beneath a family application.
+Additional alias indirections can cause rejection. Single-goal sources
+keep their original interpretation, including refusals. The following
+absence and model tests apply to that single-goal judgment.
+
 #### When no relative proof can check
 
 With no user declarations, [`no_closed_void`](LFRelativeAbsence.lean)

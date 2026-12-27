@@ -2682,9 +2682,33 @@ sed 's/^pass : ticket home$/pass : ticket station/' "$s" > "$bad"
 [`--verify-closed`](#checking-a-closed-chain-of-definitions) rejects
 the original purchase example because `pay` and the values are opaque.
 The [relative checker](formal/README.md#lf-proofs-relative-to-declarations)
-accepts one file of explicit declarations and one final `%synth`.
+accepts one file of explicit declarations ending in `%synth`.
 Imports, user definitions, data blocks and classes are outside this
 fragment.
+
+A file can also contain several `%synth` goals. Lean checks every
+binding of the same graph in source order. Each earlier result has
+its actual checked body when a later goal refers to it.
+
+```sh
+cat > "$d/pick.no" <<'NO'
+a : type
+x : a
+y : a
+p : a -> type
+py : p y
+%synth first : a
+%synth second : p first
+NO
+target/release/no --proof-graph "$d/pick.no" > "$d/pick.graph"
+"$lean" --verify-relative "$d/pick.no" "$d/pick.graph"
+```
+
+Here `py` works for the second goal because the first result is `y`.
+A declaration between goals may also depend on an earlier answer.
+A chain of definitions can exceed the conversion support. For example,
+with a second binding equal to `first`, checking `py` at `p second`
+requires two unfoldings where the comparison currently permits one.
 
 #### One plan for both receipt proofs
 

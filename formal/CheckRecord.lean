@@ -1,5 +1,5 @@
 import OpenLawComparisonCaller
-import LFRelative
+import LFRelativeChain
 import EventProof
 import ClosedDispatch
 import ModuleFiles
@@ -508,7 +508,7 @@ private def commands : List Command := [
     let [source,dag] := args | return 2
     let raw ← No.EventText.ModuleFiles.bounded source 262144
     let graph ← No.EventText.ModuleFiles.bounded dag 262144
-    match No.LFRelative.file source raw graph with
+    match No.LFRelative.Sequence.file source raw graph with
     | .error reason => reject reason
     | .ok _ => IO.println "accept relative LF graph"; return 0,
   positional "--verify-closed" "SOURCE DAG" fun args => do

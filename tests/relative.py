@@ -54,6 +54,74 @@ with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
     source, dag, term = (root / name for name in ("relay.no", "graph.lno", "term"))
 
+    def bindings(text, answers):
+        source.write_text(text)
+        term.write_text(answers)
+        graph = run(check, "--compile-proof", term, source)
+        term.unlink()
+        verify(text, graph)
+        return graph
+    def roots(graph):
+        return {name: (ty, value) for _, name, ty, value in
+                (line.split() for line in graph.splitlines() if line.startswith("bind "))}
+
+    def change(graph, row, replacement):
+        lines = graph.splitlines()
+        assert lines.count(row) == 1 and row != replacement
+        lines[lines.index(row):lines.index(row)+1] = [replacement] if replacement else []
+        return "\n".join(lines) + "\n"
+
+    # The first choice determines whether the second goal can use py.
+    assumptions = "a : type\nx : a\ny : a\np : a -> type\npy : p y\n"
+    dependent = assumptions + "%synth first : a\n%synth second : p first\n"
+    source.write_text(dependent)
+    chosen = run(no, "--proof-graph", source)
+    verify(dependent, chosen)
+    assert "const y " in chosen and "def first " in chosen
+    verify(dependent.replace("%synth second", "unused : p py\n%synth second"), chosen, reject=True)
+    verify(dependent.replace("%synth second", "early : p second\n%synth second"), chosen, reject=True)
+
+    # Swap the final dependency to a different checked inhabitant.
+    # The new references and bind rows still match the new source.
+    two = assumptions + "%synth first : a\n%synth twin : a\n"
+    different = two + "%synth last : p twin\n"
+    graph = bindings(different, "first = x\ntwin = y\nlast = py\n")
+    ids = roots(graph)
+    twin = "def twin " + " ".join(ids["twin"])
+    first = "def first " + " ".join(ids["first"])
+    assert ids["first"][1] != ids["twin"][1]
+    verify(different.replace("p twin", "p first"), change(graph, twin, first), reject=True)
+
+    # Two bindings can reuse syntax addresses. A later def must still
+    # name the exact earlier binding and cannot become opaque.
+    shared = two + "%synth last : a\n"
+    graph = bindings(shared, "first = x\ntwin = x\nlast = first\n")
+    ids = roots(graph)
+    assert ids["first"] == ids["twin"]
+    ty, body = ids["first"]
+    definition = f"def first {ty} {body}"
+    for old, new in ((f"bind twin {ty} {body}", ""), (definition, f"const first {ty}"),
+                     (definition, f"def first {ty} {ty}")):
+        verify(shared, change(graph, old, new), reject=True)
+    x = next(line for line in graph.splitlines() if line.startswith("const x "))
+    verify(shared, change(graph, x, x.replace("const x ", "const twin ")), reject=True)
+
+    # Reduction under binders and an intervening opaque declaration.
+    bindings(assumptions + "%synth f : a -o a\n%synth g : 0 i : a. p (f i) -o p i\n",
+             "f = x => x\ng = i t => t\n")
+    bindings(assumptions + "%synth first : a\nz : p first\n%synth second : p y\n",
+             "first = y\nsecond = z\n")
+    # Both goals share a lambda returning x. Make only the second
+    # argument linear. The graph stays canonical but now drops a live b.
+    grade = assumptions + "b : type\n%synth first : a -> a\n%synth second : b -> a\n"
+    graph = bindings(grade, "first = u => x\nsecond = v => x\n")
+    ids = roots(graph)
+    assert ids["first"][1] == ids["second"][1]
+    nodes = [line for line in graph.splitlines()[1:] if not line.startswith("bind ")]
+    arrow = nodes[int(ids["second"][0])]
+    changed = change(graph, arrow, arrow.replace("arrow w ", "arrow 1 "))
+    assert "linear usage" in verify(grade.replace("b -> a", "b -o a"), changed, reject=True)
+
     # Both search paths must retain widening, including after an
     # application. The assumed eliminator keeps the claim relative.
     for given in ("nat", "(a -o nat) -o a"):
