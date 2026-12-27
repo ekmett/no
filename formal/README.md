@@ -6161,6 +6161,18 @@ returns in time or that the [Rust frontier](../src/frontier.rs)
 implements the model. Watchdog yields still require a whole-path park
 and the retry bounds. A cutoff cannot establish exhaustion.
 
+[RangeContinuation.lean](RangeContinuation.lean) compares a provisional
+receipt with the receipt after later requests. A genuine split shrinks
+the interval. A forced request consumes no bit but a later check can
+still change success to failure. `pending` constructs a longer replay
+from an unfinished choice independently of the terminal partition.
+Given a genuine downstream receipt, `premature` rules out committing
+the earlier interval when either its bounds or its verdict changed.
+An expired slice may park it, and `interrupted` restores the unpaid
+cells on retry. At a funded stop, `filtered` preserves all occurrences
+accepted by a total check on completed paths. An unresolved check
+cannot supply a conclusive rejection.
+
 [PickRoute.lean](PickRoute.lean) inverts [`Frontier::pick`](../src/frontier.rs)
 from a physical level and slot. The first occupied level has one seat
 per leaf plus one seat per pair of deeper proposals, rounding up.
