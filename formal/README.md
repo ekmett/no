@@ -3258,6 +3258,16 @@ size. Grouping by ordered keys and sorting for the gate count can add
 a logarithmic factor in comparisons. Every proposed layout must pass
 the original public limits independently.
 
+For eligible ground comparisons, the [payload codec](ChoicePayload.lean)
+pairs a 256-bit value per natural binding with a separate selector
+for each written choice. Selecting an alias forces equal values
+through a shared product. The selector distinguishes that alias from
+the same value written literally. A selected decision checks `lt` or
+`ne` on the actual values. An inactive decision checks zero against
+one. [Local gate equations](ChoicePayloadLocal.lean) fix even the
+inactive scratch words. [Exact replay](ChoicePayloadSound.lean)
+recovers both values and choices from each checked record.
+
 If an observation has repeated labels that propagation cannot resolve,
 [the exact-cover producer](ChoiceSearch.lean) assigns a separate
 [rank](ChoiceRanks.lean) to each distinct label of that observation.
