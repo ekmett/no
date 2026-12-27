@@ -2064,7 +2064,7 @@ with tempfile.TemporaryDirectory() as d:
     path.write_text(proof + "\n")
     assert run(query, flags=("--verify-proof", path)) == ["verified 1 LF obligation"]
 assert run(twice + "%query eval input (lit 38)") == ["no_answer"]
-assert run(twice + "%query all eval input _") == ["unresolved"]
+assert run(twice + "%query all eval input _") == ["eval input (lit 37)"]
 assert run(query, flags=("--steps", "80")) == ["budget_exhausted"]
 def decoded_proof(src):
     # A bounded walk can reach the higher-order arm without a preceding
@@ -2113,7 +2113,11 @@ pinned = mixed + "%query p lit"
 assert run(pinned) == ["p lit"]
 assert run(pinned, flags=("--bits", "-")) == ["- [0/1, 1/1) p lit"]
 assert run(mixed + "%query all p other") == ["no_answer"]
-assert run(mixed + "%query all p id") == ["unresolved"]
+# The callback has recursive alternatives. The short identity proof
+# survives even when the remaining search exceeds its budget.
+found = run(mixed + "%query all p id")
+assert found[0] == "p id"
+assert found[1:] in ([], ["unresolved"], ["budget_exhausted"])
 decoded_proof(mixed + "%query p id")
 # A fact with a repeated parameter can clash only after its first
 # occurrence has been matched. Aliases agree by conversion, open

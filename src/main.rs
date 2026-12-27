@@ -369,32 +369,26 @@ fn program(
         if graph_mode && !typed {
             return Err("--proof-graph requires typed queries".into());
         }
-        let open = typed
-            && q.all
-            && q.family_route == Some(frontend::ProofRoute::Open)
-            && matches!(output, Output::Normal | Output::Witness);
-        let resolved = if !open
-            && typed
-            && matches!(output, Output::Normal | Output::Proof(_) | Output::Witness)
-        {
-            relational::answer(
-                &mut kernel,
-                &objects,
-                &program,
-                q,
-                if reconstruct {
-                    relational::Output::Proof(graph.as_mut())
-                } else if matches!(output, Output::Witness) {
-                    relational::Output::Witness
-                } else {
-                    relational::Output::Answer
-                },
-                &mut remaining,
-            )?
-        } else {
-            relational::Resolution::FirstOrder
-        };
-        if open || matches!(resolved, relational::Resolution::NeedsType) {
+        let resolved =
+            if typed && matches!(output, Output::Normal | Output::Proof(_) | Output::Witness) {
+                relational::answer(
+                    &mut kernel,
+                    &objects,
+                    &program,
+                    q,
+                    if reconstruct {
+                        relational::Output::Proof(graph.as_mut())
+                    } else if matches!(output, Output::Witness) {
+                        relational::Output::Witness
+                    } else {
+                        relational::Output::Answer
+                    },
+                    &mut remaining,
+                )?
+            } else {
+                relational::Resolution::FirstOrder
+            };
+        if let relational::Resolution::Walk(route) = resolved {
             let export = if let Some(g) = &mut graph {
                 decoder::Export::Graph(g)
             } else if reconstruct {
@@ -404,10 +398,10 @@ fn program(
             } else {
                 decoder::Export::Answers
             };
-            let result = decoder::walk(
+            let result = decoder::prepared(
                 &decoder::Walk::ordinary(),
                 (&program, &objects),
-                q,
+                (q, route),
                 &mut search_pool,
                 remaining,
                 export,

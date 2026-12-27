@@ -1114,10 +1114,18 @@ valid : ask 7
     # A first-order census cannot silently skip a higher-order premise
     # or an unsupported index. Other head arguments still constrain it.
     signed="z : type = int\nf : (nat -o nat) -> nat\np : z -> nat -> type\nok : p -1 0\n"
-    for blocked in ("(nat -o nat) -> p 0 1", "p 0 (f (x => x))",
-                    "(0 h : nat -o nat) -> p 0 1"):
+    for blocked, callback in [("(nat -o nat) -> p 0 1", True),
+                              ("p 0 (f (x => x))", False),
+                              ("(0 h : nat -o nat) -> p 0 1", False)]:
         query=signed+f"later : {blocked}\n%query all p "
-        assert run(query+"_ _")==["p (-1) 0","unresolved"]
+        rows = run(query + "_ _")
+        if callback:
+            # The callback admits the identity. Recursive calls through
+            # f may outlive the budget after both answers were checked.
+            assert sorted(rows[:-1]) == ["p (-1) 0", "p 0 1"]
+            assert rows[-1] in ("unresolved", "budget_exhausted")
+        else:
+            assert rows == ["p (-1) 0", "unresolved"]
         assert "unresolved" in run(query+"_ _","--draw-answers",error=True)
         assert run(query+"(-1) _","--draw-answers")==["p (-1) 0"]
     dead=signed+"later : (nat -o nat) -> lt 1 0 -> p 0 1\n%query all p _ _"

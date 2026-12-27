@@ -8,6 +8,7 @@ use crate::lf::{Binder, Id, Kernel, Node::*, TYPE};
 use crate::lf_parse::Candidates;
 use crate::number::Pool;
 use crate::synth::Suggestion;
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -548,7 +549,7 @@ enum Probe {
 struct Heads<'a> {
     // The query's first-order route already owns these direct facts.
     // They remain available as premises of higher-order derivations.
-    projected_facts: HashSet<Id>,
+    projected_facts: Cow<'a, HashSet<Id>>,
     source: Candidates<'a>,
     uncertain: bool,
     rest: std::slice::Iter<'a, Id>,
@@ -1311,7 +1312,7 @@ fn path_family<T>(
     m: &mut Matcher<'_>,
     source: Candidates<'_>,
     goal: Id,
-    projected_facts: HashSet<Id>,
+    projected_facts: Cow<'_, HashSet<Id>>,
     path: ApplicationPath<'_>,
     mut accept: impl FnMut(&mut Kernel, Id, Suggestion) -> Result<Option<T>, String>,
 ) -> Result<Option<T>, String> {
@@ -1350,7 +1351,7 @@ fn solve_family<T>(
     mut accept: impl FnMut(&mut Kernel, Id, Suggestion) -> Result<Option<T>, String>,
 ) -> Result<Option<T>, String> {
     let mut heads = Heads {
-        projected_facts: HashSet::new(),
+        projected_facts: Cow::default(),
         uncertain: false,
         source,
         rest: source.objects.iter(),
@@ -1556,7 +1557,7 @@ pub(super) fn application(
     matching(k, |m| {
         m.attempt(|m| {
             let mut heads = Heads {
-                projected_facts: HashSet::new(),
+                projected_facts: Cow::default(),
                 uncertain: false,
                 source,
                 rest: source.objects.iter(),
@@ -1676,7 +1677,7 @@ fn claim_text(
         };
         if vis == Binder::Implicit {
             out.push_str(&format!(" {{{}}}", text));
-        } else if matches!(k.node(x), App(..)) {
+        } else if matches!(k.node(x), App(..)) || text.starts_with('-') {
             out.push_str(&format!(" ({})", text));
         } else {
             out.push(' ');
@@ -1688,7 +1689,9 @@ fn claim_text(
 }
 
 pub enum Resolution {
-    NeedsType,
+    // An ordinary enumeration paid for full coverage. A single
+    // answer that needs a type choice still needs that check.
+    Walk(Option<Route>),
     ProjectedProof,
     Answer(String),
     Rejected(String),
@@ -1698,8 +1701,12 @@ pub enum Resolution {
 
 // Use first-order projection for families that have no higher-order
 // candidates. Explicit suspensions let its guards rule out blocked arms.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Route {
+    // Reuse a fixed query's partition on every ordinary probe. Keep
+    // only the IDs of declarations in its immutable signature,
+    // never syntax or bindings from a temporary trial.
+    facts: Option<Rc<HashSet<Id>>>,
     active: bool,
     // A rigid candidate can be indexed by LF even when it has no
     // projected suspension. Unknown heads and missing alignments
@@ -1709,15 +1716,19 @@ pub(crate) struct Route {
 }
 
 impl Route {
-    fn partial_projection(self) -> bool {
+    fn resolves(&self, q: &Query) -> bool {
+        (self.active || q.family_route.is_some()) && q.setup.is_empty()
+    }
+
+    fn partial_projection(&self) -> bool {
         self.partial || self.lf_only
     }
 
     // Keep a complete scalar census on the existing projection. An
     // active LF route may supply proof terms at addresses where that
     // projection suspends, but not an unrepresented answer key.
-    pub(crate) fn joint(self, q: &Query, census: bool) -> Result<bool, String> {
-        let can_resolve = (self.active || q.family_route.is_some()) && q.setup.is_empty();
+    pub(crate) fn joint(&self, q: &Query, census: bool) -> Result<bool, String> {
+        let can_resolve = self.resolves(q);
         if self.partial_projection() && (census || !can_resolve) {
             return Err("unresolved LF query coverage in decoded search".into());
         }
@@ -1940,7 +1951,7 @@ fn projected_facts(k: &mut Kernel, program: &Program, q: &Query) -> Result<HashS
 pub(super) fn distinct_projection(
     k: &mut Kernel,
     program: &Program,
-    query: &Query,
+    (query, route): (&Query, Option<&Route>),
     source: Candidates<'_>,
     text: String,
     proof: bool,
@@ -1959,9 +1970,27 @@ pub(super) fn distinct_projection(
                 format!("{claim}\n")
             }
         };
+        // A checked projection headed by an excluded fact cannot be
+        // reproduced by the LF arm. Even hidden arguments still carry
+        // the declaration identity in the elaborated application.
+        let saved = route.and_then(|r| r.facts.as_ref());
+        if let Some(facts) = saved {
+            let mut head = wanted;
+            while let App(f, _) = k.node(head) {
+                k.tick()?;
+                head = f;
+            }
+            k.tick()?;
+            if facts.contains(&head) {
+                return Ok((output, None));
+            }
+        }
         let replay = matching(k, |m| {
             let goal = pattern_goal(m, query, query.root, TYPE, &mut HashMap::new(), limit)?;
-            let facts = projected_facts(m.kernel(), program, query)?;
+            let facts = match saved {
+                Some(facts) => Cow::Borrowed(facts.as_ref()),
+                None => Cow::Owned(projected_facts(m.kernel(), program, query)?),
+            };
             path_family(
                 m,
                 source,
@@ -2021,9 +2050,19 @@ pub(crate) fn answer_with(
     if !route.active && !route.partial && q.family_route.is_none() {
         return Ok(Resolution::FirstOrder);
     }
+    let inherited = q.family_route;
+    if draw.is_none() && q.all && route.resolves(q) {
+        let mut route = route;
+        if inherited.is_none() {
+            k.trial(left, |k| {
+                route.facts = Some(Rc::new(projected_facts(k, program, q)?));
+                Ok(String::new())
+            })?;
+        }
+        return Ok(Resolution::Walk(Some(route)));
+    }
     let mut hidden = false;
     let mut rejected = None;
-    let inherited = q.family_route;
     let mut incomplete = (!route.active && inherited.is_none()) || skip;
     let (name, arity) = program.canonical(name, args.len());
     let projected = || {
@@ -2130,7 +2169,10 @@ pub(crate) fn answer_with(
                 };
                 match &mut draw {
                     Some((d, pool)) => {
-                        let facts = projected_facts(m.kernel(), program, q)?;
+                        let facts = match &route.facts {
+                            Some(facts) => Cow::Borrowed(facts.as_ref()),
+                            None => Cow::Owned(projected_facts(m.kernel(), program, q)?),
+                        };
                         path_family(
                             m,
                             source,
@@ -2147,7 +2189,7 @@ pub(crate) fn answer_with(
         })?
     };
     if needs_type {
-        return Ok(Resolution::NeedsType);
+        return Ok(Resolution::Walk(None));
     }
     incomplete |= route.partial_projection();
     if let Some((d, _)) = draw {

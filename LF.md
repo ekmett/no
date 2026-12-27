@@ -1448,9 +1448,10 @@ inspections to the same budget. If another rule might
 apply, it gets its turn before search tries a deeper proof.
 
 Even without `%synth`, an address can select either LF resolution or
-first-order search. Ordinary `%query all` also explores both routes
-when a direct predicate with unknown arguments needs LF resolution
-through a premise. For example, the second rule here needs a function.
+first-order search. Ordinary `%query all` uses the same tree when
+the query or one of its premises calls for LF resolution. This works
+for both ground and open goals. For example, the second rule here
+needs a function.
 
 ```no
 u : type
@@ -1466,9 +1467,14 @@ Run `no --witness` on this file to see both `one` and
 `two (lift (i => i))`. For a single proof of the second answer,
 replace the last line with `%query p 2` and use `--proof`.
 
+Each checked derivation counts separately. If two rules prove the
+same answer, `--witness` shows which one supplied each proof. A direct
+fact already handled by the first-order projection need not be tried
+again at the root of the LF search. It remains available as a premise.
+
 A trailing `unresolved` means some alternatives remain open, even
-when the run printed checked answers. Other ordinary query-only
-enumerations can still use just the first-order projection.
+when the run printed checked answers. Purely first-order queries and
+calls that need arithmetic setup still use the first-order solver.
 `--draw-answers` requires complete coverage even when a missing
 proof could yield a value already found.
 

@@ -251,9 +251,10 @@ original query has a separate checking budget.
 
 Higher-order search is bounded and does not implement general
 higher-order unification. A typed call can use LF resolution and
-first-order search on the same addressed paths. This includes
-[some open enumerations](LF.md#shared-unknowns-in-higher-order-judgments)
-through higher-order premises. A checked answer can coexist with
+first-order search on the same addressed paths. Ordinary
+[`%query all`](LF.md#shared-unknowns-in-higher-order-judgments)
+uses those paths for supported ground and open higher-order calls.
+A checked answer can coexist with
 `unresolved` if either route leaves an alternative open. A retained
 suspension lets first-order guards rule out its branch. Ordinary
 predicate callbacks still use first-order application.

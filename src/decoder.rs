@@ -542,8 +542,20 @@ impl From<bool> for Export<'_> {
 /// modes produce transcripts, including failures at individual paths.
 pub fn walk<'a>(
     mode: &Walk,
-    (program, objects): (&Program, &[crate::lf::Id]),
+    source: (&Program, &[crate::lf::Id]),
     q: &Query,
+    p: &mut Pool,
+    budget: usize,
+    output: impl Into<Export<'a>>,
+    kernel: &mut crate::lf::Kernel,
+) -> Result<Option<String>, String> {
+    prepared(mode, source, (q, None), p, budget, output, kernel)
+}
+
+pub(crate) fn prepared<'a>(
+    mode: &Walk,
+    (program, objects): (&Program, &[crate::lf::Id]),
+    (q, route): (&Query, Option<crate::relational::Route>),
     p: &mut Pool,
     mut budget: usize,
     output: impl Into<Export<'a>>,
@@ -564,7 +576,10 @@ pub fn walk<'a>(
     // The immutable query and its object prefix are shared by every
     // draw. Classify once; scalar-only calls keep their exact cache.
     let joint = if typed {
-        let route = crate::relational::paid(kernel, program, q, &mut budget)?;
+        let route = match route {
+            Some(route) => route,
+            None => crate::relational::paid(kernel, program, q, &mut budget)?,
+        };
         route
             .joint(q, matches!(mode.mode, Mode::Answers))?
             .then_some(route)
@@ -636,7 +651,7 @@ pub fn walk<'a>(
         (proof && census.is_none()).then_some("%check "),
         |d, p, left| {
             let before = *left;
-            let result = if let Some(route) = joint {
+            let result = if let Some(route) = &joint {
                 crate::discovery::queries::probe(
                     kernel,
                     (program, objects, q),

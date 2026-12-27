@@ -16,7 +16,7 @@ pub(crate) fn probe(
     p: &mut Pool,
     left: &mut usize,
     output: &Output,
-    route: relational::Route,
+    route: &relational::Route,
 ) -> Result<String, String> {
     d.combined = true;
     if !d.ordinary() {
@@ -51,7 +51,7 @@ pub(super) fn path(
     d: &mut Decoder,
     p: &mut Pool,
     output: &Output,
-    prepared: Option<(&Query, relational::Route)>,
+    prepared: Option<(&Query, &relational::Route)>,
 ) -> Result<Option<String>, String> {
     let proof = match output {
         Output::Proof(format) => Some(*format),
@@ -95,7 +95,7 @@ pub(super) fn path(
                 q,
                 target,
                 &mut left,
-                Some((d, p, prepared.map(|(_, route)| route))),
+                Some((d, p, prepared.map(|(_, route)| route.clone()))),
             )
         } else {
             Ok(relational::Resolution::FirstOrder)
@@ -144,7 +144,7 @@ pub(super) fn path(
                 let Some(retained) = relational::distinct_projection(
                     k,
                     program,
-                    q,
+                    (q, prepared.map(|(_, route)| route)),
                     source,
                     text,
                     proof.is_some(),

@@ -305,18 +305,35 @@ with tempfile.TemporaryDirectory() as d:
         proof.write_text(evidence)
         assert run("--verify-proof", proof, routes) == "verified 2 LF obligations\n"
 
-    # Without synthesis, ordinary enumeration can still use projection
-    # alone. The paid walk must account for the missing declaration.
+    # Dropping an unrelated forced binding preserves all three proofs.
+    # The two direct facts each have their own proof graph.
     standalone = mixed[mixed.index("token : type"):]
     routes.write_text(standalone + "%query all p id\n")
-    rows = run(routes).splitlines()
-    assert rows.count("p id") == 3 or rows == ["p id", "p id", "unresolved"]
+    assert run(routes).splitlines() == ["p id"] * 3
+    claims = run("--witness", routes).splitlines()
+    assert claims[::2] == ["p id"] * 3
+    routes.write_text(standalone + "%query p id\n")
+    checked = []
+    for claim in claims[1::2]:
+        proof.write_text(claim.strip() + "\n")
+        checked.append(run("--compile-proof", proof, routes))
+    assert len(set(checked)) == 3
+    routes.write_text(standalone + "%query all p id\n")
     draws = run("--draw", routes).splitlines()
     assert all(r.endswith(") p id") for r in draws)
     assert sorted(r.split()[0] for r in draws) == ["0", "10", "11"]
+    # The same public answer has many distinct derivations. The
+    # ordinary walk can share the fact index across all of them.
+    direct = "".join(f"proof{i} : p id\n" for i in range(512))
+    names = standalone[:standalone.index("first :")]
+    routes.write_text(names + direct + bridge + "%query all p id\n")
+    assert run(routes).splitlines() == ["p id"] * 513
     # Unlike bridge, an arbitrary result family can escape both indices.
     # Its later declaration must keep the mixed enumeration incomplete.
-    routes.write_text(mixed + "magic : {0 t : type} -> t\n%query all p id\n")
+    unknown = "magic : {0 t : type} -> t\n%query all p id\n"
+    routes.write_text(standalone + unknown)
+    assert run(routes).splitlines() == ["p id"] * 3 + ["unresolved"]
+    routes.write_text(mixed + unknown)
     assert run(routes).splitlines() == ["p id"] * 3 + ["unresolved"]
     draws = run("--draw", routes).splitlines()
     assert draws[-1] == "unresolved" and draws[1::2] == ["p id"] * 3
