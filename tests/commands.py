@@ -249,4 +249,85 @@ with tempfile.TemporaryDirectory() as d:
             assert "unresolved" in run(*draw, *flags, sample, reject=True)
             assert "budget_exhausted" in run(*draw, *flags, "--steps", "1", sample, reject=True)
 
+    # A definitive failed conversion of a written term closes only
+    # the current interval. The last assignment passes both checks.
+    choices = ("%use foundation\na : type\nx : a\ny : a\np : a -> type\n"
+               "px : p x\nux : p x\npy : p y\nuy : p y\n"
+               "%synth first : a\nalias : a = first\n%synth second : p alias\n")
+    checks = ("%check refl a y : eq a alias y\n"
+              "%check refl (p y) uy : eq (p y) second uy\n")
+    query = "p0 : nat -> type\nyes : p0 2\n%query p0 _\n"
+    sample.write_text(choices + checks + query)
+    for address in ("00", "01", "10"):
+        error = run("--bits", address, sample, reject=True)
+        assert address + " [" in error and "type mismatch" in error
+    assert run("--draw-answers", sample) == "p0 2\n"
+    text = run("--draw-answers", "--proof", sample)
+    assert text == run("--bits", "11", "--proof", sample)
+    assert text.startswith("first = y\nsecond = uy\n")
+    proof.write_text(text)
+    assert run("--verify-proof", proof, sample) == "verified 3 LF obligations\n"
+    assert "budget_exhausted" in run("--draw-answers", "--steps", "1", sample, reject=True)
+    sample.write_text(choices + checks + query.replace("p0 _", "p0 3"))
+    assert run("--draw-answers", sample) == "no_answer\n"
+    for suffix, diagnostic in [
+        ("z : a\n%check refl a z : eq a first z\n", "type mismatch"),
+        ("bad : a = 3\n", "type mismatch"),
+        (checks + "bad : unknown\n", "unknown LF name unknown"),
+    ]:
+        sample.write_text(choices + suffix + query)
+        assert diagnostic in run("--draw-answers", sample, reject=True)
+
+    # The same conversion decision can arise in a direct argument,
+    # a suspended application, a lambda body or the annotation itself.
+    operands = ("a : type\nx : a\ny : a\np : a -> type\npy : p y\n"
+                "use : (0 v : a) -> p v -> nat\nlift : nat -> p y\n"
+                "both : (0 v : a) -> (p v & p v) -> nat\n"
+                "call : (0 v : a) -> (nat -> p v) -> nat\n"
+                "mark : (0 v : a) -> p v -> type\nhere : mark y py\n"
+                "%synth first : a\n")
+    for body in [
+        "term = use first py",
+        "term : nat = use first (lift 1)",
+        "term : nat = both first <py,py>",
+        "term : nat = call first (n => lift n)",
+        "term : mark first py -> nat = h => 1",
+        "%check here : mark first py",
+    ]:
+        sample.write_text(operands + body + "\n" + query)
+        assert "type mismatch" in run("--bits", "0", sample, reject=True)
+        evidence = run("--draw-answers", "--proof", sample)
+        assert evidence == run("--bits", "1", "--proof", sample)
+        assert evidence.startswith("first = y\n")
+        proof.write_text(evidence)
+        assert run("--verify-proof", proof, sample) == "verified 2 LF obligations\n"
+
+    # A closed false decision rejects one assignment. The sole
+    # surviving address must supply the very proof the census retains.
+    natural = ("one : nat = 1\ntwo : nat = 2\n%synth chosen : nat\n"
+               "%check decide : lt 1 chosen\np : nat -> type\nfact : p chosen\n%query p _")
+    signed = ("neg : int = -3\npos : int = 2\n%synth chosen : int\n"
+              "guard : int_lt chosen (-1) & not (int_ne chosen (-3)) = decide\n"
+              "p : int -> type\nfact : p chosen\n%query p _")
+    for problem, answer in [(natural, "p 2\n"), (signed, "p (-3)\n")]:
+        sample.write_text(problem)
+        row, _ = run("--bit-depth", "1", sample).splitlines()
+        good = row.split()[0]
+        bad, = {"0", "1"} - {good}
+        assert "wrong polarity" in run("--bits", bad, sample, reject=True)
+        assert run("--draw-answers", sample) == answer
+        evidence = run("--draw-answers", "--proof", sample)
+        assert evidence == run("--bits", good, "--proof", sample)
+        proof.write_text(evidence)
+        assert run("--verify-proof", proof, sample) == "verified 2 LF obligations\n"
+
+    # An opaque natural makes the decision inconclusive even if another
+    # assignment works or a separate conjunct is already false.
+    stuck = natural.replace("one : nat = 1", "one : nat")
+    sample.write_text(stuck)
+    assert run("--proof", sample).startswith("chosen = two\n")
+    for condition in ("lt 1 chosen", "lt 1 0 & ne chosen 0"):
+        sample.write_text(stuck.replace("lt 1 chosen", condition))
+        assert "decide requires a closed" in run("--draw-answers", "--proof", sample, reject=True)
+
 print("CLI: one operation, one certificate and valid modifiers in either order")

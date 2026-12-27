@@ -395,6 +395,34 @@ struct Target {
     binders: Vec<(Id, Id, usize)>,
 }
 
+// Conversion and closed arithmetic can give a definitive negative
+// answer. A stuck computation or failed check cannot. Written source
+// judgments preserve this distinction through their nested operands.
+pub(crate) enum CheckError {
+    Mismatch(String),
+    Other(String),
+}
+
+impl From<&str> for CheckError {
+    fn from(message: &str) -> Self {
+        Self::Other(message.into())
+    }
+}
+
+impl From<String> for CheckError {
+    fn from(message: String) -> Self {
+        Self::Other(message)
+    }
+}
+
+impl From<CheckError> for String {
+    fn from(error: CheckError) -> Self {
+        match error {
+            CheckError::Mismatch(message) | CheckError::Other(message) => message,
+        }
+    }
+}
+
 enum Annotations<'a> {
     None,
     Shared(&'a mut CheckedArguments),
@@ -2352,7 +2380,7 @@ impl Kernel {
         q: Qty,
         env: Residual,
         ann: &mut Annotations,
-    ) -> Result<Residual, String> {
+    ) -> Result<Residual, CheckError> {
         // The two caches apply only to lambdas and applications.
         // A direct leaf needs neither a memo nor a suspended residual.
         if !matches!(ann, Annotations::Shared(_)) || !matches!(self.node(t), App(..) | Lam(..)) {
@@ -2401,9 +2429,21 @@ impl Kernel {
         self.judgment(t, a, live, &mut Annotations::None)
     }
     fn judgment(&mut self, t: Id, a: Id, live: bool, ann: &mut Annotations) -> Result<(), String> {
-        let rest = self.check(t, a, Residual::new(live), ann)?;
+        self.checked_judgment(t, a, live, ann).map_err(String::from)
+    }
+    pub(crate) fn check_written(&mut self, t: Id, a: Id, live: bool) -> Result<(), CheckError> {
+        self.checked_judgment(t, a, live, &mut Annotations::None)
+    }
+    fn checked_judgment(
+        &mut self,
+        t: Id,
+        a: Id,
+        live: bool,
+        ann: &mut Annotations,
+    ) -> Result<(), CheckError> {
+        let rest = self.check_target::<false>(t, a, Residual::new(live), ann)?;
         if !rest.empty() {
-            return Err("remaining linear assumptions".to_string());
+            return Err("remaining linear assumptions".into());
         }
         Ok(())
     }
@@ -2417,7 +2457,7 @@ impl Kernel {
             Ok(sort) => Ok(sort),
             Err(original) => {
                 let normal = nbe::normal(self, ty, self.context.len())?;
-                self.classify(normal).map_err(|_| original)
+                self.classify(normal).map_err(|_| String::from(original))
             }
         }
     }
@@ -2498,28 +2538,34 @@ impl Kernel {
     }
 
     pub fn infer_definition(&mut self, t: Id) -> Result<(Id, Id), String> {
+        self.infer_written(t).map_err(String::from)
+    }
+    pub(crate) fn infer_written(&mut self, t: Id) -> Result<(Id, Id), CheckError> {
         // Infer in the erased phase to discover the sort, then enforce all
         // local usage obligations when defining a computational object.
         let (ty, _) = self.infer(t, Residual::new(false), &mut Annotations::None)?;
         if ty == KIND {
-            return Err("a kind cannot be a definition body".to_string());
+            return Err("a kind cannot be a definition body".into());
         }
         let sort = self.inferred_sort(ty, &mut Annotations::None)?;
         if sort == TYPE {
-            self.check_closed(t, ty, true)?;
+            self.check_written(t, ty, true)?;
         }
         Ok((ty, sort))
     }
     pub fn classify(&mut self, t: Id) -> Result<Id, String> {
+        self.classify_written(t).map_err(String::from)
+    }
+    pub(crate) fn classify_written(&mut self, t: Id) -> Result<Id, CheckError> {
         self.classify_with(t, &mut Annotations::None)
     }
-    fn classify_with(&mut self, t: Id, ann: &mut Annotations) -> Result<Id, String> {
+    fn classify_with(&mut self, t: Id, ann: &mut Annotations) -> Result<Id, CheckError> {
         let (a, _) = self.infer(t, Residual::new(false), ann)?;
         let sort = self.whnf(a)?;
         if sort == TYPE || sort == KIND {
             Ok(sort)
         } else {
-            Err("expected LF type or kind".to_string())
+            Err("expected LF type or kind".into())
         }
     }
     fn check_constraint(
@@ -2528,17 +2574,17 @@ impl Kernel {
         binder: Binder,
         carrier: Id,
         ann: &mut Annotations,
-    ) -> Result<(), String> {
+    ) -> Result<(), CheckError> {
         if q != Qty::Many || binder != Binder::Implicit {
             return Err("write a class constraint in brackets, for example [action A]".into());
         }
-        self.judgment(carrier, TYPE, false, ann)
+        self.checked_judgment(carrier, TYPE, false, ann)
     }
 
     // A product has the sort of its codomain. Open the whole telescope
     // before inferring that sort, then replay the pending classifications
     // in the same order as nested calls to infer and classify_with.
-    fn telescope_sort(&mut self, mut t: Id, ann: &mut Annotations) -> Result<Id, String> {
+    fn telescope_sort(&mut self, mut t: Id, ann: &mut Annotations) -> Result<Id, CheckError> {
         let mut pending = Vec::new();
         let mut sort = loop {
             let Pi(q, dom, cod, binder) = self.node(t) else {
@@ -2546,14 +2592,14 @@ impl Kernel {
             };
             if dom == TYPE {
                 if q != Qty::Zero {
-                    return Err("type parameters must have quantity 0".to_string());
+                    return Err("type parameters must have quantity 0".into());
                 }
             } else if let Some((_, carrier)) = self.class_application(dom) {
                 self.check_constraint(q, binder, carrier, ann)?;
             } else if q == Qty::Zero {
                 self.classify_with(dom, ann)?;
             } else {
-                self.judgment(dom, TYPE, false, ann)?;
+                self.checked_judgment(dom, TYPE, false, ann)?;
             }
             self.context.push(Local {
                 ty: dom,
@@ -2583,6 +2629,7 @@ impl Kernel {
         ann: &mut Annotations,
     ) -> Result<Residual, String> {
         self.check_target::<false>(t, a, env, ann)
+            .map_err(String::from)
     }
 
     // Both direct and suspended judgments pay at the same entry points.
@@ -2602,7 +2649,7 @@ impl Kernel {
         a: Id,
         mut env: Residual,
         ann: &mut Annotations,
-    ) -> Result<Residual, String> {
+    ) -> Result<Residual, CheckError> {
         if !matches!(self.node(t), Lam(..)) {
             let base = self.context.len();
             let expected = self.expected_head(a)?;
@@ -2658,9 +2705,9 @@ impl Kernel {
     fn finish_target<const ARGUMENT: bool>(
         &mut self,
         target: Target,
-        mut body: Result<Residual, String>,
+        mut body: Result<Residual, CheckError>,
         ann: &mut Annotations,
-    ) -> Result<Residual, String> {
+    ) -> Result<Residual, CheckError> {
         let Target {
             term,
             expected,
@@ -2670,7 +2717,10 @@ impl Kernel {
         } = target;
         // A lambda introduction means the argument was a function.
         if ARGUMENT && self.has_classes() && binders.is_empty() && body.is_ok() {
-            body = self.coherent(term, expected).and(body);
+            body = self
+                .coherent(term, expected)
+                .map_err(CheckError::from)
+                .and(body);
         }
         self.context.truncate(base);
         let rest = body?;
@@ -2681,7 +2731,8 @@ impl Kernel {
                 return Err(format!(
                     "binder {} requires 1, inferred 0: unused at scope exit",
                     self.binder_name(name)
-                ));
+                )
+                .into());
             }
             ann.record(term, ty);
         }
@@ -2694,7 +2745,7 @@ impl Kernel {
         expected: Id,
         env: Residual,
         ann: &mut Annotations,
-    ) -> Result<Residual, String> {
+    ) -> Result<Residual, CheckError> {
         let rest = match self.nodes[t] {
             node if node.check_only(self.node(expected)) => {
                 self.check_composite(t, expected, env, ann)
@@ -2703,7 +2754,9 @@ impl Kernel {
                 if self.decide(expected)? {
                     Ok(env)
                 } else {
-                    Err("arithmetic evidence has the wrong polarity".to_string())
+                    Err(CheckError::Mismatch(
+                        "arithmetic evidence has the wrong polarity".into(),
+                    ))
                 }
             }
             _ => {
@@ -2724,17 +2777,17 @@ impl Kernel {
         actual: Id,
         expected: Id,
         ann: &mut Annotations,
-    ) -> Result<(), String> {
+    ) -> Result<(), CheckError> {
         let scratch = match ann {
             Annotations::Shared(c) => Some(&mut c.conversion),
             _ => None,
         };
         if !self.equal_using(actual, expected, self.context.len(), scratch)? {
-            return Err(format!(
+            return Err(CheckError::Mismatch(format!(
                 "type mismatch: expected {}, inferred {}",
                 self.render(expected, 10),
                 self.render(actual, 10)
-            ));
+            )));
         }
         Ok(())
     }
@@ -2743,9 +2796,9 @@ impl Kernel {
         t: Id,
         env: Residual,
         ann: &mut Annotations,
-    ) -> Result<(Id, Residual), String> {
+    ) -> Result<(Id, Residual), CheckError> {
         if let Some(ty) = ann.lookup(t) {
-            self.judgment(ty, TYPE, false, ann)?;
+            self.checked_judgment(ty, TYPE, false, ann)?;
             return Ok((ty, self.check(t, ty, env, ann)?));
         }
         let (ty, rest) = self.synthesize(t, env, ann)?;
@@ -2757,15 +2810,15 @@ impl Kernel {
         t: Id,
         mut env: Residual,
         ann: &mut Annotations,
-    ) -> Result<(Id, Residual), String> {
+    ) -> Result<(Id, Residual), CheckError> {
         self.charge_synthesis()?;
         match self.nodes[t] {
-            Inj(_, _) | Cases(_, _, _) => Err("sum term requires an expected type".to_string()),
+            Inj(_, _) | Cases(_, _, _) => Err("sum term requires an expected type".into()),
             Unpack(_, _) | Counter(_, _) | Decide => {
-                Err("evidence requires an expected type".to_string())
+                Err("evidence requires an expected type".into())
             }
-            Symbol(_) => Err("search term outside a rule or query".to_string()),
-            Kind => Err("invalid kind".to_string()),
+            Symbol(_) => Err("search term outside a rule or query".into()),
+            Kind => Err("invalid kind".into()),
             Type => Ok((KIND, env)),
             Const if self.class_methods(t).is_some() => {
                 Err("a class is only available as a constraint".into())
@@ -2780,16 +2833,18 @@ impl Kernel {
                 if env.live {
                     match local.grade {
                         Qty::One if !env.linear.remove(&level) => {
-                            return Err(format!(
-                            "binder {} requires 1, inferred many: unavailable at this occurrence",
-                            self.label(level)
-                        ))
+                            let message = format!(
+                                "binder {} requires 1, inferred many: unavailable at this occurrence",
+                                self.label(level)
+                            );
+                            return Err(message.into());
                         }
                         Qty::Zero => {
                             return Err(format!(
                                 "binder {} requires 0, inferred 1: erased variable in live term",
                                 self.label(level)
-                            ))
+                            )
+                            .into())
                         }
                         _ => (),
                     }
@@ -2804,14 +2859,14 @@ impl Kernel {
                 Ok((sort?, env))
             }
             App(..) | Pair(..) | Proj(..) | Cut(..) => self.infer_composite(t, env, ann),
-            Lam(_, _) => Err("lambda requires an expected pi type".to_string()),
+            Lam(_, _) => Err("lambda requires an expected pi type".into()),
             With(a, b) => {
-                self.judgment(a, TYPE, false, ann)?;
-                self.judgment(b, TYPE, false, ann)?;
+                self.checked_judgment(a, TYPE, false, ann)?;
+                self.checked_judgment(b, TYPE, false, ann)?;
                 Ok((TYPE, env))
             }
             Not(a) => {
-                self.judgment(a, TYPE, false, ann)?;
+                self.checked_judgment(a, TYPE, false, ann)?;
                 Ok((TYPE, env))
             }
         }
@@ -3290,10 +3345,9 @@ fn repeated_lambdas_preserve_usage_and_budget() -> Result<(), String> {
     let stop = Interrupt::default();
     k.set_interrupt(&stop);
     stop.cancel();
-    assert!(check(&mut k, linear, Qty::Zero)
-        .err()
-        .unwrap()
-        .contains("cancelled"));
+    assert!(
+        matches!(check(&mut k, linear, Qty::Zero), Err(CheckError::Other(e)) if e.contains("cancelled"))
+    );
     assert!(cache.lambdas.contains_key(&(discard, linear, false)));
     Ok(())
 }
@@ -3547,7 +3601,7 @@ fn closed_dependent_arguments_do_not_retain_scratch_ids() -> Result<(), String> 
         assert!(first > end); // instantiating the codomain allocated a fresh application
         check(k, goal)?;
         assert_eq!(k.nodes.len(), first);
-        assert!(check(k, wrong).is_err());
+        assert!(matches!(check(k, wrong), Err(CheckError::Mismatch(_))));
 
         // A fresh application with the same two children is the same
         // domain. The first live check must still pay for the proof.
@@ -3561,7 +3615,7 @@ fn closed_dependent_arguments_do_not_retain_scratch_ids() -> Result<(), String> 
         linear(k, goal)?;
         let warm = before - k.fuel;
         assert!(0 < warm && warm < cold);
-        assert!(linear(k, wrong).is_err());
+        assert!(matches!(linear(k, wrong), Err(CheckError::Mismatch(_))));
         assert!(linear(k, wrong_family).is_err());
 
         // A transient term or either transient child of an expected
@@ -3680,10 +3734,9 @@ fn shared_arguments_remain_typed_and_charged() -> Result<(), String> {
     let stop = Interrupt::default();
     k.set_interrupt(&stop);
     stop.cancel();
-    assert!(test(&mut k, NAT, Qty::Zero)
-        .err()
-        .unwrap()
-        .contains("cancelled"));
+    assert!(
+        matches!(test(&mut k, NAT, Qty::Zero), Err(CheckError::Other(e)) if e.contains("cancelled"))
+    );
     Ok(())
 }
 

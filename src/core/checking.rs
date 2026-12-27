@@ -3,7 +3,8 @@
 //! Each suspended argument retains its own phase and cache policy.
 //! The annotations and conversion scratch belong to the whole judgment.
 use super::{
-    Annotations, Argument, Binder, Id, Kernel, Node, Node::*, Residual, Return, Target, TYPE,
+    Annotations, Argument, Binder, CheckError, Id, Kernel, Node, Node::*, Residual, Return, Target,
+    TYPE,
 };
 
 // Keep the first pending prefix inline for a binary application.
@@ -86,7 +87,7 @@ impl Kernel {
         t: Id,
         env: Residual,
         ann: &mut Annotations,
-    ) -> Result<(Id, Residual), String> {
+    ) -> Result<(Id, Residual), CheckError> {
         self.composite(Step::Synthesize(t), env, ann)
     }
 
@@ -96,7 +97,7 @@ impl Kernel {
         expected: Id,
         env: Residual,
         ann: &mut Annotations,
-    ) -> Result<Residual, String> {
+    ) -> Result<Residual, CheckError> {
         Ok(self.composite(Step::Body(t, expected), env, ann)?.1)
     }
 
@@ -105,7 +106,7 @@ impl Kernel {
         start: Step,
         env: Residual,
         ann: &mut Annotations,
-    ) -> Result<(Id, Residual), String> {
+    ) -> Result<(Id, Residual), CheckError> {
         // An error can unwind through several open lambda telescopes.
         let base = self.context.len();
         let result = self.drive(start, env, ann);
@@ -160,7 +161,7 @@ impl Kernel {
         ret: Option<Return>,
         env: Residual,
         ann: &mut Annotations,
-    ) -> Result<(Id, Residual), String> {
+    ) -> Result<(Id, Residual), CheckError> {
         let ty = target.binders.first().map_or(target.ty, |&(_, ty, _)| ty);
         let rest = if let Some(ret) = ret {
             let rest = self.finish_target::<true>(target, Ok(env), ann)?;
@@ -176,7 +177,7 @@ impl Kernel {
         mut step: Step,
         mut env: Residual,
         ann: &mut Annotations,
-    ) -> Result<(Id, Residual), String> {
+    ) -> Result<(Id, Residual), CheckError> {
         // The active spine owns the suffix beginning at its saved base.
         // Finish each nested prefix before returning to the parent.
         let mut prefixes = Vec::new();
@@ -244,7 +245,8 @@ impl Kernel {
                         return Err(format!(
                             "application expects a function, found {}",
                             self.render(wh, 6)
-                        ));
+                        )
+                        .into());
                     };
                     let x = spine.arg;
                     let app = Applied {

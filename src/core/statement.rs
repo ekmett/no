@@ -7,6 +7,7 @@ use super::{
     Input, Kernel, Modules, Parser, Prefix, Request, Scope, Search, Token, VecDeque,
 };
 use crate::frontend::{Id, Query};
+use crate::lf::CheckError;
 use std::collections::HashSet;
 
 /// One fixed entry and import revision. No certificate or discovery state
@@ -61,6 +62,14 @@ pub enum Obligation<'a> {
     Queries(&'a mut crate::frontend::Program, &'a [Id]),
 }
 
+/// A negative conversion or a false closed decision in a later source
+/// declaration rejects this assignment. Other errors remain errors.
+#[derive(Debug)]
+pub enum Attempt {
+    Accepted(String),
+    Rejected(String),
+}
+
 /// The first checked request pins the signature and token cursor. A new
 /// address replays decisions after this point in their original order.
 pub struct Synthesis<'a> {
@@ -81,14 +90,17 @@ impl Parser {
         verbose: bool,
         mut publication: Option<&mut Publication>,
         mut record: Option<&mut Recording>,
-    ) -> Result<Option<Binding>, String> {
+    ) -> Result<Option<Binding>, CheckError> {
         while !self.peek().is_empty() {
             let line = self.tokens[self.at].line;
             let first = self.at;
             if record.is_some() {
                 k.check_budget()?;
             }
-            let declaration = self.start(k).map_err(|e| self.failure(line, e))?;
+            let declaration = self.checked_start(k).map_err(|e| match e {
+                CheckError::Mismatch(reason) => CheckError::Mismatch(self.failure(line, reason)),
+                CheckError::Other(reason) => CheckError::Other(self.failure(line, reason)),
+            })?;
             if let Some(output) = publication.as_deref_mut() {
                 if !output.select(self.publishes(first), &declaration) {
                     continue;
@@ -205,7 +217,7 @@ impl Synthesis<'_> {
         left: &mut usize,
         retain: bool,
         mut step: impl FnMut(&mut Kernel, Obligation<'_>) -> Result<Option<String>, String>,
-    ) -> Result<Option<String>, String> {
+    ) -> Result<Option<Attempt>, String> {
         let input = &mut *self.input;
         let mut answer = None;
         let start = *left;
@@ -230,21 +242,26 @@ impl Synthesis<'_> {
                     record.fills.push_back(text);
                     record.checked(input, k, msg);
                 }
-                let Some(binding) = input.advance(
+                let binding = match input.advance(
                     k,
                     self.verbose,
                     self.publication.as_deref_mut(),
                     self.record.as_deref_mut(),
-                )?
-                else {
-                    break;
+                ) {
+                    Ok(Some(binding)) => binding,
+                    Ok(None) => break,
+                    Err(CheckError::Mismatch(reason)) => {
+                        answer = Some(Attempt::Rejected(reason));
+                        return Ok(None);
+                    }
+                    Err(CheckError::Other(reason)) => return Err(reason),
                 };
                 next = binding;
                 b = &next;
             }
             cursor::finalize(input, k, |input, k| {
                 if let Some(publication) = &mut self.publication {
-                    answer = Some(publication.finish(input, k)?);
+                    answer = Some(Attempt::Accepted(publication.finish(input, k)?));
                     return Ok(retain.then_some(()));
                 }
                 let mut text = input.certificates.clone();
@@ -259,7 +276,7 @@ impl Synthesis<'_> {
                 } else {
                     input.lower_search(k)?;
                 }
-                answer = Some(text);
+                answer = Some(Attempt::Accepted(text));
                 Ok(retain.then_some(()))
             })
         });

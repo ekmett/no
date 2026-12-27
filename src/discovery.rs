@@ -3,7 +3,9 @@
 use crate::cli::Output;
 use crate::decoder::{Completion, Decoder, Mode, Walk};
 use crate::lf::{Kernel, Node};
-use crate::lf_parse::{Candidates, Discovery, Modules, Obligation, Parser, Request, Signature};
+use crate::lf_parse::{
+    Attempt, Candidates, Discovery, Modules, Obligation, Parser, Request, Signature,
+};
 use crate::number::{Pool, Word};
 use crate::synth::Depth;
 mod queries;
@@ -300,6 +302,15 @@ fn drive(
             if attempt.is_err() {
                 request.check_budget()?;
             }
+            let attempt = match attempt {
+                Ok(Some(Attempt::Rejected(reason))) if census.is_some() => {
+                    rejected.get_or_insert(reason);
+                    Ok(None)
+                }
+                Ok(Some(Attempt::Rejected(reason))) | Err(reason) => Err(reason),
+                Ok(Some(Attempt::Accepted(text))) => Ok(Some(text)),
+                Ok(None) => Ok(None),
+            };
             // Pending addresses and watchdog yields still belong to the
             // scheduler. Charge a completed interval only after follow
             // has accepted the entire declaration and query sequence.
@@ -354,6 +365,13 @@ fn drive(
     if let Some(table) = census {
         if completion == Completion::Cutoff || !result.is_empty() {
             return Err(result.trim().into());
+        }
+        // A rejected declaration can precede the query itself. Without
+        // any checked query signature there is no answer set to sample.
+        if !queried {
+            return Err(rejected.unwrap_or_else(|| {
+                format!("no candidate reached the query after {}", request.name())
+            }));
         }
         return match table.draw(walk.seed)? {
             Some(answer) => Ok(Some(answer)),

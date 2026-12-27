@@ -3,7 +3,7 @@ pub use crate::contra::Contraposition;
 use crate::frontend::{builtin, Program};
 #[cfg(all(test, feature = "bench"))]
 use crate::lf::answer_trace::Phase;
-use crate::lf::{evidence, Binder, Id, Kernel, Node, KIND, TYPE};
+use crate::lf::{evidence, Binder, CheckError, Id, Kernel, Node, KIND, TYPE};
 use crate::number::{zero, Word};
 use crate::scope::resolve;
 pub(crate) use crate::scope::visible;
@@ -1698,6 +1698,9 @@ impl Parser {
     }
 
     fn start(&mut self, k: &mut Kernel) -> Result<Declaration, String> {
+        self.checked_start(k).map_err(String::from)
+    }
+    fn checked_start(&mut self, k: &mut Kernel) -> Result<Declaration, CheckError> {
         self.bindings.clear();
         self.inferred.clear();
         self.members.clear();
@@ -1719,7 +1722,7 @@ impl Parser {
                 || self.rules.contains(&name)
                 || (!find && k.lookup(&name).is_ok())
             {
-                return Err(format!("duplicate LF name {}", name));
+                return Err(format!("duplicate LF name {}", name).into());
             }
             let (ty, request) = match self.tokens[directive].text.as_str() {
                 "%contra" => {
@@ -1765,7 +1768,8 @@ impl Parser {
                     self.expect(".")?;
                     return self
                         .finish(k, &b, term, "checked")
-                        .map(Declaration::Checked);
+                        .map(Declaration::Checked)
+                        .map_err(CheckError::from);
                 }
                 self.expect(".")?;
             }
@@ -1892,16 +1896,16 @@ impl Parser {
         Ok(format!("%terminates {}", names.join(" ")))
     }
 
-    fn declaration_body(&mut self, k: &mut Kernel, first: usize) -> Result<String, String> {
+    fn declaration_body(&mut self, k: &mut Kernel, first: usize) -> Result<String, CheckError> {
         let line = self.tokens[self.at].line;
         if self.eat("%class") {
-            return self.class(k);
+            return self.class(k).map_err(CheckError::from);
         }
         if self.eat("%instance") {
-            return self.instance(k);
+            return self.instance(k).map_err(CheckError::from);
         }
         if self.eat("%data") {
-            return self.data(k);
+            return self.data(k).map_err(CheckError::from);
         }
         if self.eat("%use") {
             let name = self.name()?;
@@ -1940,7 +1944,7 @@ impl Parser {
             return Ok("%freeze".into());
         }
         if self.eat("%block") {
-            return self.context_block(k);
+            return self.context_block(k).map_err(CheckError::from);
         }
         if self.eat("%worlds") {
             self.expect("(")?;
@@ -1971,7 +1975,7 @@ impl Parser {
             return Ok("%worlds".into());
         }
         if self.eat("%terminates") {
-            return self.termination(k);
+            return self.termination(k).map_err(CheckError::from);
         }
         let coverage = self.eat("%covers");
         if coverage || self.eat("%mode") {
@@ -1997,7 +2001,7 @@ impl Parser {
                 args.push(dir);
             }
             if coverage {
-                return crate::elab::coverage::covers(k, &name, &args);
+                return crate::elab::coverage::covers(k, &name, &args).map_err(CheckError::from);
             }
             k.mode(&name, &args)?;
             return Ok(format!("%mode {}", name));
@@ -2022,7 +2026,7 @@ impl Parser {
                 || self.rules.contains(&name)
                 || (!self.prelude && k.declared(&name))
             {
-                return Err(format!("duplicate LF name {}", name));
+                return Err(format!("duplicate LF name {}", name).into());
             }
             self.expect(":")?;
             self.search = true;
@@ -2049,7 +2053,7 @@ impl Parser {
                 return Err(format!(
                     "%rule cannot conclude LF name {}. Use a typed constructor or a separate search predicate",
                     head
-                ));
+                ).into());
             }
             if self.search_heads.insert(head.to_owned()) {
                 self.journal.heads.push(head.to_owned());
@@ -2067,27 +2071,31 @@ impl Parser {
             let a = self.expr(k)?;
             self.expect(".")?;
             let a = self.elaborate(k, a, None)?;
-            let sort = k.classify(a)?;
+            let sort = if normalize {
+                k.classify(a)?
+            } else {
+                k.classify_written(a)?
+            };
             let v = self.elaborate(k, v, Some(a))?;
             if normalize {
                 let nf = k.normal(v, a, sort != KIND)?;
                 return Ok(format!("%norm = {}", k.render_normal(&nf, 128)));
             }
-            k.check_closed(v, a, sort != KIND)?;
+            k.check_written(v, a, sort != KIND)?;
             return Ok("%check".to_string());
         }
         let site = self.at;
         let name = self.constant_name()?;
         if self.scope.contains_key(&name) || self.rules.contains(&name) {
-            return Err(format!("duplicate LF name {}", name));
+            return Err(format!("duplicate LF name {}", name).into());
         }
         let (a, sort, value) = if self.eat(":") {
             let a = self.signature(k)?;
-            let sort = k.classify(a)?;
+            let sort = k.classify_written(a)?;
             let value = if let Some(args) = self.equation(site)? {
                 let v = self.rhs(k, args, true)?;
                 let v = self.elaborate(k, v, Some(a))?;
-                k.check_closed(v, a, sort != KIND)?;
+                k.check_written(v, a, sort != KIND)?;
                 Some(v)
             } else {
                 None
@@ -2104,7 +2112,7 @@ impl Parser {
                 k.check_closed(v, kind, false)?;
                 (kind, KIND)
             } else {
-                k.infer_definition(v)?
+                k.infer_written(v)?
             };
             (a, sort, Some(v))
         };
@@ -2113,7 +2121,7 @@ impl Parser {
             name
         } else {
             if k.lookup(&name).is_ok() {
-                return Err(format!("duplicate LF name {}", name));
+                return Err(format!("duplicate LF name {}", name).into());
             }
             let full = format!("{}{}", self.prefix, name);
             Arc::make_mut(&mut self.scope).insert(name, full.clone());
@@ -2876,7 +2884,7 @@ fn write_query(
 
 #[path = "statement.rs"]
 mod statement;
-pub use statement::{CheckedStatement, Obligation, Synthesis};
+pub use statement::{Attempt, CheckedStatement, Obligation, Synthesis};
 
 pub fn replay(
     modules: &Modules,

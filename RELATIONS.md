@@ -3448,10 +3448,15 @@ choices at the default synthesis depth. The query must have the same
 head, arity, scalar sorts and implicit positions under every assignment.
 The walk charges numeric LF replay to the same `--steps` budget as the
 search. Each key retains its first checked witness for proof export,
-including every earlier binding and any `%inputs` trailer. A detected
-synthesis cutoff, unresolved alternative or rejected LF check prevents a
-draw, even if another path has already yielded a key. An exhausted tree
-with no successful paths gives `no_answer`.
+including every earlier binding and any `%inputs` trailer.
+
+A definitive type mismatch during a later source check or a false
+closed arithmetic decision counts as a failed interval. Both sides
+of a conjunction must be decidable. A stuck comparison, malformed
+declaration, rejected query certificate or incomplete search prevents
+a draw, even if another path has already yielded a key. Exhaustion
+with a checked query and no successful paths gives `no_answer`. If no
+assignment reaches the query, the checker reports a diagnostic.
 
 ```
 one : nat = 1

@@ -1612,8 +1612,15 @@ derivations keep separate intervals even when they print the same
 query answer. [`--draw-answers`](RELATIONS.md#drawing-distinct-scalar-answers)
 groups complete paths by the values of one direct typed scalar query.
 The same key can arise under different bindings. A proof contains the
-selected path's bindings, query claim and any private inputs. A blocked
-branch or a detected depth cutoff prevents a draw.
+selected path's bindings, query claim and any private inputs.
+
+If a later declaration or `%check` requires two terms to convert and
+the kernel decides they differ, the census rejects that assignment
+and continues. The same rule applies when `decide` computes false.
+For example, after choosing 1 or 2 for `n`, the check
+`%check decide : lt 1 n` leaves only 2. An opaque `n` can leave the
+comparison stuck, which prevents a draw. A blocked branch or a
+detected depth cutoff also prevents a draw.
 
 ### Repeating an address
 
