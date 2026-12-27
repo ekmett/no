@@ -6144,6 +6144,23 @@ It excludes separate resource limits, unresolved censuses and
 first-success exits. Completeness of LF discovery and enumeration of
 all possible proofs do not follow.
 
+[RangeTraversal.lean](RangeTraversal.lean) connects a retained active
+key to this schedule. For an ordinary terminal, `ordinary` constructs
+a live grid cell from the stored interval. `forced` covers a terminal
+reached before consuming the entire key. Both give a strict decrease
+in active and persistent path counts and leave every other terminal's
+cells unchanged. At a funded stop, `all_failed` rules out a missed
+success and `distinct_witnesses` recovers different intervals even
+when the answers print identically.
+
+The bridge assumes a genuine terminal in the closed partition, a
+common depth at least as large as the terminal window depth and the
+retained key length, and the charge and funding premises above. It
+does not establish that each [decoder probe](../src/decoder.rs)
+returns in time or that the [Rust frontier](../src/frontier.rs)
+implements the model. Watchdog yields still require a whole-path park
+and the retry bounds. A cutoff cannot establish exhaustion.
+
 [PickRoute.lean](PickRoute.lean) inverts [`Frontier::pick`](../src/frontier.rs)
 from a physical level and slot. The first occupied level has one seat
 per leaf plus one seat per pair of deeper proposals, rounding up.

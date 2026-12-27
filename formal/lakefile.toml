@@ -1213,6 +1213,7 @@ roots = [
   "RangePreference",
   "RangeEmission",
   "RangeFrontier",
+  "RangeTraversal",
   "SlotBits",
   "AnswerKey",
   "EvidenceDraw",
