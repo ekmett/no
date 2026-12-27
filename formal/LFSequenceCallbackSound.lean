@@ -34,25 +34,18 @@ variable {ds : Array Entry} {stop fuel left : Nat} {q : Kernel.Grade}
 -- For every completed attempt, capture both outcomes against the
 -- primitive prefix, before installing any chosen definition bodies.
 private theorem completed (hit : callbackCheck ds stop q a x fuel = some (b,left)) :
-    left < fuel ∧ (b = true ↔ (∃ body, x = .lam body) ∧ pureTerm x ∧ InScope stop x ∧
+    left < fuel ∧ (b = true ↔ callbackForm x ∧ pureTerm x ∧ InScope stop x ∧
       ∃ u, (arrayPrefix ds stop).check a x true = some u ∧
         Usage.run (Quantitative.arg q u) [] = some []) := by
   obtain ⟨⟨n,paid⟩,_,rest⟩ := Option.bind_eq_some_iff.mp hit
-  split at rest
-  case h_2 =>
-    rename_i other
-    cases rest
-    refine ⟨paid,?_⟩
-    simp
-    intro t h
-    exact False.elim (other t h)
-  simp only [pure_bind,Option.bind_eq_bind] at rest
+  simp only [pure_bind,Option.bind_eq_bind,Bool.and_eq_true] at rest
   split at rest
   case isFalse =>
     rename_i invalid
     cases rest
-    simp [paid,pureTerm,invalid]
-  rename_i form
+    exact ⟨paid,by simp; grind⟩
+  rename_i scope
+  obtain ⟨kind,form⟩ := scope
   obtain ⟨_,_,rest⟩ := Option.bind_eq_some_iff.mp rest
   split at rest
   case isFalse =>
@@ -63,13 +56,13 @@ private theorem completed (hit : callbackCheck ds stop q a x fuel = some (b,left
   obtain ⟨⟨out,k⟩,check,rest⟩ := Option.bind_eq_some_iff.mp rest
   obtain ⟨_,_,eq,lt⟩ := LFRelative.attemptAt_ok check
   cases out <;> cases rest <;>
-    exact ⟨by omega,by simp [pureTerm,form,← LFRelative.inScope_iff,valid,eq]⟩
+    exact ⟨by omega,by simp [kind,form,← LFRelative.inScope_iff,valid,eq]⟩
 
 theorem callbackCheck_lt (hit : callbackCheck ds stop q a x fuel = some (b,left)) :
     left < fuel := (completed hit).1
 
 theorem callbackCheck_iff (hit : callbackCheck ds stop q a x fuel = some (b,left)) :
-    b = true ↔ (∃ body, x = .lam body) ∧ pureTerm x ∧ InScope stop x ∧
+    b = true ↔ callbackForm x ∧ pureTerm x ∧ InScope stop x ∧
       ∃ u, (arrayPrefix ds stop).check a x true = some u ∧
         Usage.run (Quantitative.arg q u) [] = some [] := (completed hit).2
 
@@ -88,17 +81,16 @@ open EventText.CoreReduct (dimensions)
 theorem callbackCheck_cost (hit : callbackCheck ds stop q a x fuel = some (true,left)) :
     let n := (dimensions x).1
     left + 4*n + n*(3 * min n 256 + 5) + 2*(dimensions a).1 ≤ fuel := by
-  obtain ⟨⟨body,rfl⟩,form,seen,_⟩ := (callbackCheck_iff hit).mp rfl
-  rw [pureTerm] at form
+  obtain ⟨kind,form,seen,_⟩ := (callbackCheck_iff hit).mp rfl
   have valid := LFRelative.inScope_iff.mpr seen
-  simp [callbackCheck,form,valid,guard,Option.bind_eq_some_iff] at hit
+  simp [callbackCheck,kind,form,valid,guard,Option.bind_eq_some_iff] at hit
   obtain ⟨n,⟨_,scan⟩,budget,out,k,check,done⟩ := hit
   cases out <;> simp at done
   rw [done.2] at check
   have read := ((LFRelative.Meter.reserve_cost ..).2 scan).1
   have paid := (LFRelative.checkAt_cost (LFRelative.attemptAt_exact.mp check)).2.2
   dsimp only at read ⊢
-  have nodes : (fuel-n)/2 = (dimensions (.lam body)).1 := by omega
+  have nodes : (fuel-n)/2 = (dimensions x).1 := by omega
   rw [nodes] at budget paid
   omega
 
@@ -121,6 +113,19 @@ private def uv : Raw := .pi .one (.atom 3) (.atom 4)
 #guard trial 4 .one (.pi .many (.atom 3) .nat) (.lam (.num 3)) == some false
 #guard trial 4 .one uv (.atom 5) == some false
 #guard (callbackCheck decls 3 .one uv (.lam (.app (.atom 5) (.var 0))) 10).isNone
+
+-- The receiving grade governs the entire nested call. Visibility
+-- and type mismatches still reject a call in an erased position.
+#guard Id.run do
+  let ds := decls.push ⟨"use",.pi .many uv (.atom 4),["arrow","arrow"]⟩
+  let test := fun stop q arg =>
+    (callbackCheck ds stop q (.atom 4) (.app (.atom 7) arg) 4096).map Prod.fst
+  let eta := Raw.lam (.app (.atom 5) (.var 0))
+  return test 5 .one (.atom 5) == some true &&
+    test 5 .many eta == some true && test 4 .zero eta == some false &&
+    test 5 .zero (.lam (.var 0)) == some false &&
+    test 5 .zero (.lam (.atom 6)) == some true &&
+    test 5 .one (.lam (.atom 6)) == some false
 
 #print axioms Transport.Along.pureTerm_ok
 #print axioms callbackCheck_iff

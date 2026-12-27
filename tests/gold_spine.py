@@ -1533,10 +1533,16 @@ qy : q y
     verify(source, "padded", claim=claim)
     proof.unlink()
 
+    def checked_solution():
+        term.write_bytes(run(lean, "--spine-proof", source))
+        run(check, "--verify-proof", term, source)
+        term.unlink()
+
     def graph_and_search(text, changed):
         source.write_text(text)
         public = run(lean, "--spine-plan", source)
-        dag.write_bytes(run(no, "--proof-graph", source))
+        graph = run(no, "--proof-graph", source)
+        dag.write_bytes(graph)
         run(check, "--verify-proof", dag, source)
         record.write_bytes(run(lean, "--spine-values", dag, source))
         read_caller(source)
@@ -1547,10 +1553,12 @@ qy : q y
         verify(source, "plain", claim=claim)
         refuse("plain", source.name, changed.encode())
         proof.unlink()
+        checked_solution()
         run(projection, "--prove-gold-spine", "plain", source, proof)
         plan.write_bytes(public)
         verify(source, "plain", claim=claim)
         proof.unlink()
+        return graph
 
     # The identity callback and its tag must agree on the hidden type.
     # Changing the result to u admits ku instead of kv on a different plan.
@@ -1569,6 +1577,35 @@ kv : tag v
     source.write_text(callback.replace("kv : tag v", "kv : tag u"))
     run(projection, "--prove-gold-spine", "plain", source, proof, reject=True)
     assert not proof.exists()
+
+    # The arithmetic premise and a linear callback must be discharged
+    # together, also when the query follows a synthesized declaration.
+    mixed = """u : type
+start : type
+go : start
+token : type
+lift : (u -o u) -> token
+win : type
+join : lt 1 2 -> token -> win
+%query win
+"""
+    prefixed = "flag:type\nyes:flag\n%synth permit:flag\n" + mixed
+    graph = graph_and_search(mixed, mixed.replace("lt 1 2", "lt 0 2"))
+    graph_and_search(prefixed, prefixed.replace("%query win", "%query start"))
+
+    # A false premise has no decision. Even with another valid proof
+    # available, a supplied decision for the false goal must fail.
+    false_goal = mixed.replace("lt 1 2", "lt 3 2")
+    source.write_text(false_goal)
+    run(projection, "--prove-gold-spine", "plain", source, proof, reject=True)
+    assert not proof.exists()
+    source.write_text(false_goal.replace("%query win", "fallback : win\n%query win"))
+    checked_solution()
+    assert b"num 1\n" in graph and b"decide\n" in graph
+    dag.write_bytes(graph.replace(b"num 1\n", b"num 3\n"))
+    issue(source, "plain", reject=True)
+    assert not proof.exists()
+    dag.unlink()
 
     # Both the captured operand and the fixed query literal belong
     # to the statement. Exercise the largest supported natural.

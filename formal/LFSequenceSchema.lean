@@ -77,6 +77,9 @@ def compareArgs (start : Nat) : Raw → Raw → Pins → Option Pins
 def strict (rows : Array Entry) (start stop : Nat) (ls : Telescope) :
     Raw → Nat → Pins → Option (Spine × Nat × Pins)
   | .nat,fuel,p => some (⟨.universe,[],.skip⟩,fuel,p)
+  -- Recheck comparison domains through the same paid applications
+  -- and substitutions as every other trailing declaration.
+  | .lt,fuel,p | .ne,fuel,p => some (⟨Eliminators.comparisonType,[],.skip⟩,fuel,p)
   | .num n,fuel,p =>
     if n < 2^256 then some (⟨.nat,[],.skip⟩,fuel,p) else none
   | .atom i,fuel,p => do return (⟨← prior rows stop i,[],.skip⟩,fuel,p)

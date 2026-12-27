@@ -1,6 +1,7 @@
 import FreshFrontier
 import LFSequencePortTyping
 import LFSequenceCallbacks
+import LFRelativeConversion
 import LFSequenceTable
 import LFSequenceAlias
 import LFSequenceSpine
@@ -622,31 +623,57 @@ private def rows (ds : Array Entry) (start count : Nat) (m : Index) (sites : Lis
 -- the cost of replaying its argument steps. Never rebuild the prefix
 -- when advancing to its next domain.
 -- Widen the same traversal only after funding earlier alternatives.
+private structure Closed where
+  types : List Nat := []
+  hypotheses : Std.HashMap Raw (List Nat) := {}
+  producers : Std.HashMap Raw Nat := {}
+
+private def Closed.available (m : Closed) (stop : Nat) (a : Raw) : Bool :=
+  m.producers[a]?.any (· < stop)
+
 private inductive Supplies where
   | names
   | numbers (values : List Raw)
   | functions (types : List Nat)
+  | closed (m : Closed) (compose : Bool)
 
 private def Supplies.mixed : Supplies → Bool
   | .numbers _ => true
   | _ => false
 
 private def Supplies.higher : Supplies → Bool
-  | .functions _ => true
+  | .functions _ | .closed .. => true
   | _ => false
 
 private def Supplies.domain (supply : Supplies) (a : Raw) : Bool :=
-  keyable a || (supply.higher && (a matches .pi .. | .universe))
+  keyable a || (supply.higher && (a matches .pi .. | .universe)) ||
+    ((supply matches .closed ..) && LFRelative.closedComparison a)
 
 private def Supplies.buckets (supply : Supplies) (idx : Index) (start count : Nat) (a : Raw) :=
   match supply,a with
   | .functions types,.universe => [types]
+  | .closed m _,.universe => [m.types]
+  | .closed m _,_ => if LFRelative.closedComparison a then [m.hypotheses.getD a []]
+    else options idx start count a
   | _,_ => options idx start count a
 
--- Retain only the new applications of an abstraction or a type name.
-private def higherTerm (ds : Array Entry) (stop : Nat) : Raw → Bool
-  | .app _ (.lam _) => true
-  | .app h (.atom i) => Schema.prior ds stop i == some .universe || higherTerm ds stop h
+-- Keep the earlier menu exact. Each extension adds only the
+-- applications that use one of its new operand forms.
+private def higherTerm (ds : Array Entry) (stop : Nat) (s : Supplies) : Raw → Bool
+  | .app h x =>
+    let fresh := match s,x with
+      | .functions _,.lam _ | .closed _ true,.app .. | .closed _ false,.decide => true
+      | .functions _,.atom i => Schema.prior ds stop i == some .universe
+      | .closed _ false,.atom i => (Schema.prior ds stop i).any LFRelative.closedComparison
+      | _,_ => false
+    fresh || higherTerm ds stop s h
+  | _ => false
+
+private def Supplies.dynamic (s : Supplies) (stop : Nat) (a : Raw) : Bool :=
+  match s with
+  | .closed m true => m.available stop a || !keyable a
+  | .closed _ false => LFRelative.closedComparison a
+  | .functions _ => (a matches .pi .. | .universe)
   | _ => false
 
 private abbrev Pending := List (Spine × Nat × Eliminators.Telescope × Supplies)
@@ -673,20 +700,33 @@ private structure Menu where
   -- every proposal at the actual grade of the current binder.
   cache : Std.HashMap (Bool × Raw) (List Raw) := {}
 
+private def generate (f : Nat → Option (List Raw × Nat)) : Work (List Raw) := do
+  let fuel ← get
+  let some (terms,left) := f fuel | failure
+  guard (left < fuel)
+  set left
+  return terms
+
 private def fixedOperands (ds : Array Entry) (stop : Nat) (supply : Supplies)
     (q : Kernel.Grade) (a : Raw) (m : Menu) : Work (List Raw × Menu) := do
-  match supply,a with
-  | .numbers ns,.nat => return (ns,m)
-  | .functions _,.pi .. =>
-    pay (weight a)
-    let key := (decide (q = .zero),a)
-    if let some terms := m.cache[key]? then return (terms,m)
-    let fuel ← get
-    let some (terms,left) := callbacks ds stop q a fuel | failure
-    guard (left < fuel)
-    set left
-    return (terms,{m with cache := m.cache.insert key terms})
-  | _,_ => return ([],m)
+  if let (.numbers ns,.nat) := (supply,a) then return (ns,m)
+  unless supply.higher do return ([],m)
+  let lambda := a matches .pi ..
+  unless lambda || supply.dynamic stop a do return ([],m)
+  pay (weight a)
+  let key := (decide (q = .zero),a)
+  if let some terms := m.cache[key]? then return (terms,m)
+  let mut terms := []
+  if lambda then terms ← generate (callbacks ds stop q a)
+  if let .closed extra compose := supply then
+    -- The ordinary operand check tests the decision. The comparison
+    -- remains a domain for visible names even when that test fails.
+    if LFRelative.closedComparison a then terms := .decide :: terms
+    if compose && extra.available stop a then
+      let more ← generate (nested ds stop q a)
+      pay terms.length
+      terms := terms ++ more
+  return (terms,{m with cache := m.cache.insert key terms})
 
 -- Measure the whole term when an operand can include binders.
 private def traversal (s : Spine) (supply : Supplies) : Work Nat := do
@@ -714,7 +754,7 @@ private def finish (ds : Array Entry) (start count : Nat) (g : Site)
   let mixed := supply.mixed
   let charge ← traversal s supply
   if supply.higher then
-    unless higherTerm ds g.stop s.term do return m
+    unless higherTerm ds g.stop supply s.term do return m
     -- Cover inspection of bound references at both boundaries.
     pay (charge * charge)
   let replayFuel := spent + charge
@@ -806,7 +846,7 @@ private def dimensions (idx : Index) (start count stop : Nat)
   for (_,a) in inputs do
     pay (1 + 3*weight a)
     -- A domain depending on a prior argument has no static count.
-    if supply.higher && (a matches .pi .. | .universe) then return none
+    if supply.dynamic stop a || (supply.higher && (a matches .pi .. | .universe)) then return none
     unless keyable a do return none
     let mut size := 0
     if let (.numbers ns,.nat) := (supply,a) then
@@ -860,7 +900,8 @@ private def visit (ds : Array Entry) (start count : Nat) (idx : Index)
     -- The preceding pass already considered a terminal, nominal
     -- one-step application. Do not add a second copy of its key.
     if supply.higher then
-      unless (args.take n).any (fun d => d.2 matches .pi .. | .universe) do continue
+      if supply matches .closed .. then pay (weight s.ty)
+      unless (args.take n).any (fun d => supply.dynamic g.stop d.2) do continue
     else if supply.mixed then
       pay (weight s.ty)
       unless numeric start count s.ty do continue
@@ -1373,16 +1414,40 @@ private def functions (ds : Array Entry) (sites : List Site) :
       Applications.pay (weight d.ty)
       let (args,result) := Eliminators.telescope d.ty
       relevant := result != .universe && args.any (fun d => d.2 matches .pi .. | .universe)
-  guard relevant
+  unless relevant do return #[]
   return Array.replicate sites.length (.functions types.reverse)
+
+-- A closed comparison can have a named hypothesis independently
+-- of its truth. Locate the first visible unary producer of each
+-- domain so candidate generation only scans relevant prefixes.
+private def closed (ds : Array Entry) : Applications.Work (Bool × Applications.Closed) := do
+  Applications.pay ds.size
+  let mut m : Applications.Closed := {}
+  let mut relevant := false
+  for j in [:ds.size] do
+    let i := ds.size-1-j
+    let some d := ds[i]? | failure
+    if d.ty == .universe then
+      m := {m with types := (i+3)::m.types}
+    else if LFRelative.closedComparison d.ty then
+      Applications.pay (weight d.ty)
+      let push := fun xs : Option (List Nat) => some ((i+3)::xs.getD [])
+      m := {m with hypotheses := m.hypotheses.alter d.ty push}
+    else if let .pi _ _ b := d.ty then
+      Applications.pay (2*weight d.ty)
+      let (args,result) := Eliminators.telescope d.ty
+      if result == .universe then continue
+      if args.any (fun d => LFRelative.closedComparison d.2) then relevant := true
+      m := {m with producers := m.producers.insert b i}
+  return (relevant,m)
 
 private def moreCalls (frame : Nat) (ds : Array Entry) (start count : Nat)
     (sites : List Site) (pins : Schema.Pins) (idx : Applications.Index)
     (choices : Applications.Work (Array Applications.Supplies))
     (old : Selection start) : Option (Selection start) := do
-  let ((indexed,todo),left) ← (do
-    let supply ← choices
-    Applications.deeper ds start count idx sites pins old.rows supply).run old.fuel
+  let (supply,left) ← choices.run old.fuel
+  if supply.isEmpty then return {old with fuel := left}
+  let ((indexed,todo),left) ← (Applications.deeper ds start count idx sites pins old.rows supply).run left
   let (current,_) ← install frame start old indexed left
   let initial := current.rows
   let next ← if current.table.isNone then
@@ -1395,6 +1460,7 @@ private inductive Stage where
   | patterns
   | calls
   | callbacks
+  | composed
   | done
 
 -- Preserve the already covered sites first. Empty sites share the
@@ -1416,7 +1482,7 @@ private def augment (frame : Nat) (ds : Array Entry) (start count : Nat)
   let mut wideTried := false
   let mut entries := none
   let binding := sites.any fun g => g.binding && g.ty == .nat
-  for stage in [Stage.names,.patterns,.calls,.callbacks,.done] do
+  for stage in [Stage.names,.patterns,.calls,.callbacks,.composed,.done] do
     if !wideTried && selected.table.isSome then
       let some next := extend selected false | return ← selected.table
       selected := next
@@ -1426,6 +1492,20 @@ private def augment (frame : Nat) (ds : Array Entry) (start count : Nat)
       let some full := moreCalls frame ds start count sites pins idx (functions ds sites) selected
         | return ← selected.table
       selected := full
+      continue
+    if let .composed := stage then
+      let some ((decisions,index),left) := (closed ds).run selected.fuel | return ← selected.table
+      selected := {selected with fuel := left}
+      -- Reserve the direct comparison menu before trying a layer of
+      -- nested applications. A large optional family can exceed room.
+      for compose in [false,true] do
+        if (if compose then index.producers.isEmpty else !decisions) then continue
+        let offers := do
+          Applications.pay sites.length
+          pure (Array.replicate sites.length (.closed index compose : Applications.Supplies))
+        let some full := moreCalls frame ds start count sites pins idx offers selected
+          | return ← selected.table
+        selected := full
       continue
     if !binding && !idx.natural then continue
     if entries.isNone then

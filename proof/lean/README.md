@@ -447,6 +447,59 @@ requires it to have type `p item`. The plan can require `item` to
 unfold directly to `y`. An indirect choice through another binding
 that also unfolds to `y` exceeds this one-step formation check.
 
+### A comparison and a function argument
+
+Here `join` takes a proof of `lt 1 2` and a token. The term
+`join decide (lift (x => x))` supplies both. Start with the Rust
+graph and check that its projected assignment reopens the same caller.
+
+```sh
+d=$(mktemp -d)
+s="$d/win.no"
+cat > "$s" <<'NO'
+u : type
+token : type
+lift : (u -o u) -> token
+win : type
+join : lt 1 2 -> token -> win
+%query win
+NO
+lean=formal/.lake/build/bin/no-lean
+k=proof/lean/.lake/build/bin/no-lean-projection
+target/release/no --proof-graph "$s" > "$d/graph"
+target/release/no-check --verify-proof "$d/graph" "$s"
+"$lean" --spine-plan "$s" > "$d/plan"
+"$lean" --spine-values "$d/graph" "$s" > "$d/values"
+"$lean" --link-spine "$s" "$d/plan" "$d/values" "$d/graph"
+"$lean" --spine-proof "$d/values" "$s"
+```
+
+The binder name can change. To verify a source-only claim, let the
+writer choose a caller. To verify this particular public graph, give
+the event writer the graph and its checked usage rows.
+
+```sh
+"$k" --prove-gold-spine plain "$s" "$d/source.gold"
+"$k" --verify-gold-spine plain "$s" "$d/source.gold"
+target/release/no-check --events "$d/graph" "$s" > "$d/rows"
+"$k" --prove-gold-events plain "$d/graph" "$s" "$d/rows" "$d/events.gold"
+"$k" --verify-gold-events plain "$d/graph" "$s" "$d/events.gold"
+```
+
+Under the [source-only assumptions](../../SOUNDNESS.md#lf-inhabitation-from-the-source-alone),
+the first proof supports the existence of a checked caller for `win`
+relative to the declarations. The verifier takes the source and proof.
+Under the [public graph assumptions](../../SOUNDNESS.md#lf-typing-for-a-public-graph),
+the second proof supports typing and linear use for the specified graph.
+Neither route guarantees secrecy, even with `padded` in place of `plain`.
+
+Try changing `lt 1 2` to `lt 1 3`. Both comparisons are true, but the
+previous source-only proof fails on the new statement.
+
+For this plan, `decide` requires a true comparison between two
+literal naturals below `2^256`. A named proof such as `given : lt 1 2`
+is a separate candidate and relies on that declaration as an assumption.
+
 ### Choosing a natural index
 
 The only numeral available for `n` here is the `1` in the type of

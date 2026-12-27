@@ -539,6 +539,48 @@ with tempfile.TemporaryDirectory() as tmp:
         choices.append((graph, row))
     check_openings(choices)
 
+    nested = ("u : type\ntoken : type\nwin : type\nlift : (u -o u) -> token\n")
+    # The decision and the nested application are both needed, even
+    # when these declarations follow an unrelated earlier binding.
+    plan_for("flag : type\nyes : flag\n%synth permit : flag\n" + nested +
+             "join : lt 1 2 -> token -> win\n%query win\n")
+    graph, row = selected_graph("permit = yes\n%check (join decide (lift (x => x))) : win\n")
+    readback(row, relative=True, expected_graph=graph)
+    readback(relative=True)
+
+    # A named assumption and a checked decision are different proofs.
+    # A false comparison can only use the supplied assumption here.
+    plan_for(nested + "fact : lt 1 2\njoin : lt 1 2 -> token -> win\n%query win\n")
+    choices = []
+    for evidence in ("fact", "decide"):
+        graph, row = selected_graph(f"%check (join {evidence} (lift (x => x))) : win\n")
+        readback(row, relative=True, expected_graph=graph)
+        choices.append((graph, row))
+    check_openings(choices)
+    false_goal = "join : lt 2 1 -> token -> win\n%query win\n"
+    plan_for(nested + "assumed : lt 2 1\n" + false_goal)
+    graph, row = selected_graph("%check (join assumed (lift (x => x))) : win\n")
+    readback(row, relative=True, expected_graph=graph)
+    source.write_text(nested + false_goal)
+    run(lean, "--spine-values", source, reject=True)
+
+    # Each operand can choose its own call, including an expansion of f.
+    plan_for(nested + "f : u -o u\njoin : token -> token -> win\n%query win\n")
+    rows = set()
+    for left, right in product(("f", "(x => x)", "(x => f x)"), repeat=2):
+        graph, row = selected_graph(f"%check (join (lift {left}) (lift {right})) : win\n")
+        readback(row, relative=True, expected_graph=graph)
+        assert row not in rows
+        rows.add(row)
+
+    # A large optional family of nested proofs cannot displace a
+    # decision followed by an affordable, already available name.
+    plan_for("a : type\nb : type\ncheap : b\nwin : type\n" +
+             "".join(f"x{i} : a\nf{i} : a -> b\n" for i in range(96)) +
+             "join : ne 2 1 -> b -> win\n%query win\n")
+    graph, row = selected_graph("%check (join decide cheap) : win\n")
+    readback(row, relative=True, expected_graph=graph)
+
     def packet(body):
         graph, row = selected_graph(f"item = red\n%check {body} : (packet item)\n")
         readback(row, relative=True, expected_graph=graph)

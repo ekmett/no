@@ -53,6 +53,11 @@ private def spellSpine (rows : Array Global) (decls : Array LFRelative.Entry) :
   | 0,_,_,_ | _,0,_,_ => none
   | _+1,n+1,some (.rigid,.nat),.num value => do
     return (⟨.name (← decimal value),.rigid,n⟩,.nat)
+  | _+1,n+1,some (.rigid,a),.decide => do
+    guard (LFRelative.affirmative a)
+    return (⟨.name "decide",.rigid,n⟩,a)
+  | d+1,n+1,some (form,a),.lam body => do
+    return (← spell rows (d+1) (n+1) [] (some form) (.lam body),a)
   | d+1,n+1,want,.app f x => do
     let (a,.pi _ domain body) ← spellSpine rows decls d n none f | failure
     let .pi hidden dom cod := a.form | failure
@@ -64,7 +69,7 @@ private def spellSpine (rows : Array Global) (decls : Array LFRelative.Entry) :
   | _,_,_,_ => none
 
 -- Preserve the ordinary proof grammar, including lambda readback.
--- Only a declared application can add literal operands to a proof.
+-- Only a declared application can add literal or decision operands.
 private def spellProof (s : Source) (rows : Array Global) (term : Raw) : Option Part := do
   let goal ← goalShape s
   if let some p := spell rows 256 32768 [] (some goal) term then return p
@@ -75,6 +80,22 @@ private def params : Shape → List Bool
   | .pi hidden _ rest => hidden :: params rest
   | _ => []
 
+-- Read syntax only. The enclosing call reprints the result using
+-- the actual declared domains and compares every token, including
+-- the hidden argument braces and the names of callback binders.
+private def recover (names : LFRelative.Syntax.Globals) :
+    Nat → LFRelative.Syntax.Locals → Surface → Option Raw
+  | 0,_,_ => none
+  | _+1,locals,.name n => do
+    if n == "decide" then return .decide
+    if n.front.isDigit then return .num (← LFRelative.Syntax.natural n)
+    return (← LFRelative.Syntax.lookup names locals n).raw
+  | d+1,locals,.lam n b => do
+    guard (n = binder locals.length)
+    return .lam (← recover names d ((n,[])::locals) b)
+  | d+1,locals,.app _ f x => do
+    return .app (← recover names d locals f) (← recover names d locals x)
+
 -- Use the sequence parser for decimal operands. Rebuild just the
 -- visibility of each global's outer telescope. The parsed raw term
 -- must spell exactly the tokens read, including every hidden argument.
@@ -83,12 +104,19 @@ private def parseSpine (rows : Array Global) (ts : List String) : Option (Raw ×
   for g in rows do
     if let .atom (i+3) := g.head then
       names := names.insert g.name (i,params g.form)
-  let (t,[";"]) ← LFRelative.Syntax.query names [] 257 (ts ++ [";"]) | failure
-  let .app f x := t.raw | failure
+  let raw ← if ts.contains "decide" then do
+      let body := if ts.head? == some "(" then ts.tail.dropLast else ts
+      recover names 256 [] (← Surface.sequenceTree body)
+    else do
+      let (t,[";"]) ← LFRelative.Syntax.query names [] 257 (ts ++ [";"]) | failure
+      pure t.raw
+  let .app f x := raw | failure
   return (f,x)
 
 private def readPart (s : Source) (want : Option Shape) (ts : List String) : Option Raw := do
-  if !ts.any (·.front.isDigit) then return ← readOperand s want ts
+  let special := ts.contains "decide"
+  if !special && !ts.any (·.front.isDigit) then return ← readOperand s want ts
+  guard (want.isSome || !special)
   let rows ← globals s
   let (f,x) ← parseSpine rows ts
   let term := Raw.app f x
@@ -148,7 +176,7 @@ private def readLiteral (s : Source) (line : String) : Option Nat := do
 private def readApplication (s : Source) (line : String) : Option (Raw × Raw) := do
   guard (line.utf8ByteSize ≤ 262144)
   let _ :: "=" :: body := LFSyntax.tokens line | failure
-  guard (body.any (·.front.isDigit))
+  guard (body.any fun t => t.front.isDigit || t == "decide")
   parseSpine (← globals s) body.dropLast
 
 def readBinding (s : Source) (line : String) : Option Raw :=

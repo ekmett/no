@@ -233,7 +233,7 @@ private theorem strict_ok (same : σ.globals = (arrayPrefix rows stop).globals)
     (ok : Holds σ start out) :
     σ.infer t = some h ∧ left ≤ fuel ∧ Holds σ start p := by
   induction t generalizing fuel h left p out with
-  | nat =>
+  | nat | lt | ne =>
     cases hit
     exact ⟨by simp [Signature.infer],Nat.le_refl _,ok⟩
   | num n =>

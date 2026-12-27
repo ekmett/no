@@ -2885,7 +2885,8 @@ at the expected type `lt 1 2`. Every occurrence must prove its own
 comparison. A named hypothesis instead relies on its declaration.
 The [public event reader](BACKEND.md#event-rows-for-several-bindings)
 checks these comparisons on the graph. The query itself still needs a
-declared head. A source-only plan has separate eligibility checks.
+declared head. The [Gold walkthrough](proof/lean/README.md#a-comparison-and-a-function-argument)
+checks this example both as a public graph and from the source alone.
 
 A file can also contain several `%synth` goals. Lean checks every
 binding of the same graph in source order. Each earlier result has

@@ -54,7 +54,7 @@ def beginAt (ds : Array Entry) (stop i : Nat) : Option Spine := do
   return ⟨.atom i,ty,[],decl.binders,1,[]⟩
 
 def Spine.operandType (ds : Array Entry) (stop : Nat) (a : Raw) : Raw → Option Raw
-  | .lam _ => some a
+  | .lam _ | .app .. | .decide => some a
   | .atom j => Schema.prior ds stop j
   | .num n => if n < 2^256 then some .nat else none
   | _ => none
@@ -68,18 +68,19 @@ def Spine.argument (ds : Array Entry) (stop : Nat) (tags : List String)
   let (_,rest) ← LFRelative.Readback.split a tail
   return (rest,← operandType ds stop a x)
 
--- Lambda arguments synthesize no type. Their expected type has
--- already been selected. Only the paid callback check can admit one.
+-- A callback or decision is checked at the selected domain by
+-- admission below. Named comparison proofs retain their exact type.
 def Spine.direct (start stop : Nat) (a x actual : Raw) : Option Requests :=
   match x with
-  | .lam _ => some []
-  | _ => if a = .universe ∧ actual = .universe then some []
+  | .lam _ | .app .. | .decide => some []
+  | _ => if (a = .universe ∨ LFRelative.closedComparison a) ∧ actual = a then some []
          else matchType start stop a actual
 
 def Spine.admit (ds : Array Entry) (stop : Nat) (q : Kernel.Grade)
     (a x : Raw) (fuel : Nat) : Option (Bool × Nat) :=
   match x with
-  | .lam _ => callbackCheck ds stop q a x fuel
+  | .lam _ | .app .. => callbackCheck ds stop q a x fuel
+  | .decide => LFRelative.decisionTrial a fuel
   | _ => some (decide (a = .universe → q = .zero),fuel)
 
 def Spine.matchDomain (start stop : Nat) (a x actual : Raw) : Option (Requests × Requests) :=

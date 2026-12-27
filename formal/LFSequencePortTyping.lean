@@ -2,8 +2,8 @@ import LFSequenceTemplate
 
 /- A group of operands shares a continuation precisely when every
    checked push gives the same residual type, name and literal requests.
-   A position may choose among names. Literal and callback arguments
-   must each be fixed for the entire group. -/
+   Only names may vary. Every other operand occupies a singleton
+   position, with the same syntax in all applications of the group. -/
 namespace No.LFSequencePlan
 set_option autoImplicit false
 open LFRelative (Entry)
@@ -37,7 +37,8 @@ def verify (ds : Array Entry) (start stop : Nat) (s rep : Spine) :
 -- Only names can vary. The first operand still passes the full
 -- domain, scope and usage checks in pushOperand.
 def admissible : Raw → List Raw → Bool
-  | .atom _,_ | .num _,[] | .lam _,[] => true
+  | .atom _,_ => true
+  | .num _,[] | .lam _,[] | .decide,[] | .app ..,[] => true
   | _,_ => false
 
 end Ports

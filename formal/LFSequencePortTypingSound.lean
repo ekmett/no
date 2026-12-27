@@ -3,8 +3,8 @@ import LFSequenceSpineSound
 
 /- Substituting any permitted name in the independent suffix keeps
    every later domain and obligation. Only the application term varies.
-   A fixed literal or lambda may occur at any position. Replacing
-   an earlier name preserves the domain checked for the callback. -/
+   Replacing an earlier name preserves the checked domain of every
+   fixed operand, including a decision or nested application. -/
 namespace No.LFSequencePlan
 set_option autoImplicit false
 open Explicit (Raw)
@@ -65,7 +65,7 @@ namespace Ports
 -- The full progression witness carries the typing derivation.
 -- This additional shape property records which operands can vary.
 def Shape (xs : List Raw) : Prop :=
-  (∀ x ∈ xs, ∃ j, x = Raw.atom j) ∨ (∃ n, xs = [Raw.num n]) ∨ ∃ b, xs = [Raw.lam b]
+  (∀ x ∈ xs, ∃ j, x = Raw.atom j) ∨ ∃ x, xs = [x] ∧ admissible x []
 
 private theorem sameNeeds_ok {xs ys : Requests} {same : Bool}
     (hit : sameNeeds xs ys fuel = some (same,left)) :
@@ -146,11 +146,12 @@ theorem validateGroup_ok (hit : validateGroup ds start stop s ids fuel = some (s
     have push := step _ rfl
     obtain ⟨le,atomic,tail⟩ := Ports.verify_ok push more
     have legal : Ports.Shape (j :: js) := by
-      unfold Ports.admissible at permitted
-      split at permitted <;> try contradiction
-      · exact .inl (List.forall_mem_cons.mpr ⟨⟨_,rfl⟩,atomic⟩)
-      · exact .inr (.inl ⟨_,rfl⟩)
-      · exact .inr (.inr ⟨_,rfl⟩)
+      cases js with
+      | nil => exact .inr ⟨j,rfl,permitted⟩
+      | cons _ _ =>
+        unfold Ports.admissible at permitted
+        split at permitted <;> try contradiction
+        exact .inl (List.forall_mem_cons.mpr ⟨⟨_,rfl⟩,atomic⟩)
     have term : b.term = .app s.term j := by
       obtain ⟨_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,rfl,_⟩ := push
       rfl

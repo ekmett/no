@@ -48,8 +48,8 @@ theorem drawn_at (p : Problem s)
   have good := List.all_eq_true.mp p.templateCheck (row,i) (List.mem_zipIdx_iff_getElem?.mpr atRow)
   exact ⟨j,c,raw,d,digit,hit,g,body,render,List.all_eq_true.mp good c (List.mem_of_getElem? hit)⟩
 
--- A suffix may contain fixed lambdas and numerals between independent
--- name choices. A test of its literals is invariant across any two
+-- Fixed arguments remain identical between independent name choices.
+-- A test of their literals is invariant across any two
 -- successful renders, even if neither term is the representative.
 private theorem Template.select_literals {args : List (List Raw)} {left right : List Raw}
     {is js : List Nat} (fixed : ∀ xs ∈ args, Ports.Shape xs)
@@ -67,11 +67,11 @@ private theorem Template.select_literals {args : List (List Raw)} {left right : 
     rw [List.all_cons,List.all_cons,ih tail l r]
     have ma := List.mem_of_getElem? ha
     have mb := List.mem_of_getElem? hb
-    rcases kind with names | ⟨_,rfl⟩ | ⟨_,rfl⟩
+    rcases kind with names | ⟨_,rfl,_⟩
     · obtain ⟨_,rfl⟩ := names _ ma
       obtain ⟨_,rfl⟩ := names _ mb
       rfl
-    all_goals rw [List.mem_singleton.mp ma,List.mem_singleton.mp mb]
+    · rw [List.mem_singleton.mp ma,List.mem_singleton.mp mb]
 
 private theorem Template.plug_literals (args : List Raw) (head : Raw) (accept : Nat → Bool) :
     Numerals.everyLiteral accept (Template.plug head args) =

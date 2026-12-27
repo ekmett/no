@@ -185,6 +185,23 @@ end
   let .ok ws := t.solve | return false
   return t.display ws == some "%check ok : win\n"
 
+-- A decision and a callback are distinct operands. Keep the braces,
+-- the callback's binder and the applied lexical head on readback.
+#guard Id.run do
+  let some s := LFRelative.Sequence.parse
+    "u : type\ntoken : type\nlift : (u -o u) -> token\nwin : type\n\
+     join : {0 d : lt 1 2} -> token -> win\nfalseCase : lt 2 1 -> win\n%query win"
+    | return false
+  let [q] := s.queries | return false
+  let line := fun t => "%check (" ++ t ++ ") : win\n"
+  let good := line "join {decide} (lift (X0 => X0))"
+  let some (a,t) := readCheck s q good | return false
+  let .app (.app (.atom _) .decide) (.app (.atom _) (.lam (.var 0))) := t | return false
+  return renderCheck s q a t == some good &&
+    ["join decide (lift (X0 => X0))","join {decide} (lift (X1 => X1))",
+      "join {decide} decide","falseCase decide"].all fun bad =>
+        (readCheck s q (line bad)).isNone
+
 -- A hole cannot make a numeral inhabit an unrelated opaque type.
 #guard ((target "a : type\np : a -> type\nyes : p 1\n%query p _" "domain.no").bind
   fun p => (p.proof none).toOption).isNone

@@ -78,6 +78,8 @@ private theorem Spine.admit_le {q : Kernel.Grade} {a x : Raw} {pass : Bool}
   unfold admit at hit
   split at hit
   · exact Nat.le_of_lt (callbackCheck_lt hit)
+  · exact Nat.le_of_lt (callbackCheck_lt hit)
+  · exact Nat.le_of_lt (LFRelative.decisionTrial_ok hit).1
   · cases hit; exact Nat.le_refl _
 
 -- A successful push records exactly the tagged product consumed and
@@ -238,7 +240,14 @@ private theorem operand {a : Raw} {q : Kernel.Grade}
     cases hit
     exact ⟨by simp [LFRelative.InScope,Eliminators.refs],
       fun _ _ => ⟨_,.numeral,by cases q <;> rfl⟩⟩
-  | lam b =>
+  | decide =>
+    cases hit
+    obtain ⟨fuel,left,pass⟩ := auth
+    rw [Spine.admit] at pass
+    have truth := (LFRelative.decisionTrial_ok pass).2.mp rfl
+    exact ⟨by simp [LFRelative.InScope,Eliminators.refs],
+      fun _ _ => ⟨_,.decision truth,by cases q <;> rfl⟩⟩
+  | lam | app =>
     cases hit
     obtain ⟨fuel,left,pass⟩ := auth
     rw [Spine.admit] at pass
@@ -258,9 +267,11 @@ private theorem domain (past : History) {ls : Requests}
     unfold Spine.direct at direct
     split at direct
     · cases read; exact ⟨_,.refl,.refl⟩
+    · cases read; exact ⟨_,.refl,.refl⟩
+    · cases read; exact ⟨_,.refl,.refl⟩
     split at direct
     · rename_i equal
-      rw [equal.1,equal.2]
+      rw [equal.2]
       exact ⟨_,.refl,.refl⟩
     exact matches_goal past direct sat
   · exact numeralMatch_ok past ok sat nums

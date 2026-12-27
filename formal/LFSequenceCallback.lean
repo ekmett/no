@@ -1,6 +1,6 @@
 import LFSequenceOpen
 
-/- Check a lambda at the current instantiated domain. A completed
+/- Check a lambda or application at its instantiated domain. A completed
    mismatch leaves the search its remaining allowance. An exhausted
    traversal has no continuation. -/
 namespace No.LFSequencePlan
@@ -15,6 +15,11 @@ def pureTerm : Raw → Bool
   | .app f x => pureTerm f && pureTerm x
   | _ => false
 
+-- Names and numerals retain their own operand rules.
+def callbackForm : Raw → Bool
+  | .lam _ | .app .. => true
+  | _ => false
+
 -- Reserve pays for the syntax test. Each reference can be copied
 -- once per ancestor in refs. A linear read can scan the binder stack
 -- twice (lookup and update). Also pay for refs, its final list scan,
@@ -22,8 +27,7 @@ def pureTerm : Raw → Bool
 def callbackCheck (ds : Array Entry) (stop : Nat) (q : Kernel.Grade)
     (a x : Raw) (fuel : Nat) : Option (Bool × Nat) := do
   let n ← LFRelative.Meter.reserve x fuel
-  let .lam body := x | return (false,n.val)
-  unless pureTerm body do return (false,n.val)
+  unless callbackForm x && pureTerm x do return (false,n.val)
   let nodes := (fuel-n.val)/2
   let cost := nodes * (3 * min nodes 256 + 5)
   guard (cost ≤ n.val)

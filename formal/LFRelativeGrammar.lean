@@ -121,6 +121,21 @@ def parse (ts : List String) : Option Surface := do
   guard (t.valid ∧ t.tokens = ts)
   return t
 
+-- The sequence caller also has expected-type-only operands. Keep
+-- their exact token in the argument stack. The caller must still
+-- check the operand against its domain and compare the full spelling.
+def sequenceTree (ts : List String) : Option Surface := do
+  let advance := fun (token : String) (st : State) =>
+    if token == "decide" || token.front.isDigit then
+      match st with
+      | some (.args xs,s) => some (.args ((false,.name token)::xs),s)
+      | _ => none
+    else step token st
+  let (t,[]) ← finish (ts.foldr advance (some (.args [],[]))) | failure
+  return t
+
+#print axioms sequenceTree
+
 theorem parse_tokens {t : Surface} (ok : t.valid) : parse t.tokens = some t := by
   have read : finish (scan t.tokens) = some (t,[]) :=
     (collect ok [] [] [] rfl (.inr rfl)).1

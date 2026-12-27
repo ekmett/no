@@ -10,6 +10,54 @@ open Explicit (Raw)
 open Eliminators (Signature instantiate)
 open Usage (Flow)
 
+-- Recognition and evidence are separate. A false comparison is
+-- still a valid domain for a named assumption.
+private def literalComparison : Raw → Option Core.Ty
+  | .app (.app .lt (.num m)) (.num n) =>
+    if m < 2^256 ∧ n < 2^256 then some (.lt m n) else none
+  | .app (.app .ne (.num m)) (.num n) =>
+    if m < 2^256 ∧ n < 2^256 then some (.ne m n) else none
+  | _ => none
+
+def closedComparison (goal : Raw) : Bool := (literalComparison goal).isSome
+
+def affirmative (goal : Raw) : Bool :=
+  (literalComparison goal).any fun t => (Core.arithmetic t).1
+
+theorem affirmative_ok {a : Raw} :
+    affirmative a ↔ EventText.Subject.Replay.Decided a := by
+  constructor
+  · intro read
+    unfold affirmative literalComparison at read
+    split at read
+    · rename_i m n
+      split at read <;> try contradiction
+      rename_i small
+      exact .less small.1 small.2 ((Core.arithmetic_iff _).1.mp read)
+    · rename_i m n
+      split at read <;> try contradiction
+      rename_i small
+      exact .different small.1 small.2 ((Core.arithmetic_iff _).1.mp read)
+    · contradiction
+  · intro h
+    cases h with
+    | less m n ok | different m n ok =>
+      simp [affirmative,literalComparison,m,n,(Core.arithmetic_iff _).1.mpr ok]
+
+def decisionTrial (goal : Raw) (fuel : Nat) : Option (Bool × Nat) := do
+  let left ← Meter.reserve goal fuel
+  return (affirmative goal,left.val)
+
+theorem decisionTrial_ok {a : Raw} {fuel left : Nat} {pass : Bool}
+    (hit : decisionTrial a fuel = some (pass,left)) :
+    left < fuel ∧ (pass ↔ EventText.Subject.Replay.Decided a) := by
+  obtain ⟨⟨_,lt⟩,_,done⟩ := Option.bind_eq_some_iff.mp hit
+  cases done
+  exact ⟨lt,affirmative_ok⟩
+
+#print axioms affirmative_ok
+#print axioms decisionTrial_ok
+
 namespace Conversion
 
 private abbrev Typed (σ : Signature) (t : Raw) (fuel : Nat) :=
@@ -50,16 +98,8 @@ private def product (σ : Signature) (once : σ.fuel = 1) (ty : Raw) (fuel : Nat
 private def decision (goal : Raw) (fuel : Nat) :
     Option {n : Nat // n < fuel ∧ EventText.Subject.Replay.Decided goal} := do
   let ⟨left,paid⟩ ← Meter.reserve goal fuel
-  match goal with
-  | .app (.app .lt (.num m)) (.num n) =>
-    if ok : m < 2^256 ∧ n < 2^256 ∧ (Core.arithmetic (.lt m n)).1 then
-      return ⟨left,paid,.less ok.1 ok.2.1 ((Core.arithmetic_iff _).1.mp ok.2.2)⟩
-    failure
-  | .app (.app .ne (.num m)) (.num n) =>
-    if ok : m < 2^256 ∧ n < 2^256 ∧ (Core.arithmetic (.ne m n)).1 then
-      return ⟨left,paid,.different ok.1 ok.2.1 ((Core.arithmetic_iff _).1.mp ok.2.2)⟩
-    failure
-  | _ => failure
+  if h : affirmative goal then return ⟨left,paid,affirmative_ok.mp h⟩
+  failure
 
 mutual
 private def synth (σ : Signature) (once : σ.fuel = 1) (t : Raw) (fuel : Nat) :
