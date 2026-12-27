@@ -132,6 +132,20 @@ copied : list nat = common::empty""")
     qualified="%import facts\n%query facts::p X"
     run(qualified,"--proof",reject="undefined relation")
     run(qualified,"--verify-proof",cert)
+    # The alias is visible through a qualified name. Its target's LF
+    # fact can participate only after opening the fact's own module.
+    put("labels", "u : type\na : type\nlift : (u -o u) -> a\nx : a = lift (i => i)\n"
+                  "p : a -> type\nview : a -> type = p")
+    put("offers", "%import labels\n%open labels\nhit : p (lift (i => i))")
+    imports = "%import labels\n%import offers\n"
+    query = "%query labels::view labels::x"
+    run(imports + query, "--proof", reject="no ground certificate")
+    active = imports + "%open offers\n"
+    evidence = run(active + query, "--proof-graph")
+    assert evidence == run(active + "%open labels\n%query view x", "--proof-graph")
+    cert.write_text(evidence)
+    run(active + query, "--verify-proof", cert)
+
     # A missing search projection matters only for an active clause.
     # Qualified explicit evidence can still be checked without opening it.
     put("extra","%import facts\nother : (nat -o nat) -> facts::p 20")

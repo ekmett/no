@@ -24,6 +24,22 @@ enum Dispatch {
     Forward(Predicate),
 }
 
+// A transparent predicate can require LF search either because
+// projection failed or because a visible fact has no clause.
+enum Fallback {
+    Incomplete(String),
+    Fact(usize),
+}
+
+impl Fallback {
+    fn accepts(&self, arity: usize) -> bool {
+        match self {
+            Self::Incomplete(_) => true,
+            Self::Fact(n) => *n == arity,
+        }
+    }
+}
+
 // Store each relevant clause and whether it applies to open calls.
 // A direct named slot can already have an exact first-order selector.
 type Callers<'a> = HashMap<(&'a str, usize), BTreeSet<(usize, bool)>>;
@@ -257,7 +273,7 @@ impl Program {
     fn lf_callers<'a>(
         &'a self,
         k: &mut Kernel,
-        unsupported: &HashMap<String, String>,
+        fallback: &HashMap<String, Fallback>,
         premises: &[usize],
         mut roots: Vec<(&'a str, usize)>,
     ) -> Result<Callers<'a>, String> {
@@ -313,7 +329,7 @@ impl Program {
                     let list = users.entry(key).or_insert_with(Vec::new);
                     if list.is_empty() {
                         roots.push(key);
-                        if unsupported.contains_key(key.0) {
+                        if fallback.get(key.0).is_some_and(|f| f.accepts(key.1)) {
                             todo.push(key);
                         } else if let Ok(head) = k.lookup(key.0) {
                             if hidden.contains(&head) {
@@ -527,12 +543,12 @@ impl Program {
     fn resolve_families(
         &self,
         k: &mut Kernel,
-        unsupported: &HashMap<String, String>,
+        fallback: &HashMap<String, Fallback>,
         premises: &[usize],
         active: Option<&HashSet<(&str, usize)>>,
     ) -> Result<Vec<(usize, crate::frontend::ProofRoute)>, String> {
         use crate::frontend::ProofRoute;
-        if premises.is_empty() && unsupported.is_empty() {
+        if premises.is_empty() && fallback.is_empty() {
             return Ok(Vec::new());
         }
         let mut requests = Vec::new();
@@ -561,7 +577,8 @@ impl Program {
                 Term::Call(..) | Term::Num(_) | Term::Integer(_) => true,
                 _ => false,
             }) {
-                requests.push((i, self.canonical(name, args.len()), open));
+                let needs_lf = fallback.get(name).is_some_and(|f| f.accepts(args.len()));
+                requests.push((i, self.canonical(name, args.len()), open, needs_lf));
             }
         }
         if requests.is_empty() {
@@ -569,18 +586,18 @@ impl Program {
         }
         let callers = self.lf_callers(
             k,
-            unsupported,
+            fallback,
             premises,
             requests.iter().map(|r| r.1).collect(),
         )?;
         let mut selected = Vec::new();
-        for (i, key, open) in requests {
+        for (i, key, open, needs_lf) in requests {
             let inherited = self.inherits(k, &self.queries[i], key, &callers, open)?;
             if open {
                 if inherited {
                     selected.push((i, ProofRoute::Open));
                 }
-            } else if inherited || unsupported.contains_key(key.0) {
+            } else if inherited || needs_lf {
                 let written = inherited || active.is_some_and(|set| set.contains(&key));
                 selected.push((
                     i,
@@ -602,7 +619,7 @@ impl Program {
         premises: &[usize],
         used: &mut BTreeSet<(Id, usize)>,
     ) -> Result<(), String> {
-        let mut unsupported = HashMap::new();
+        let mut fallback = HashMap::new();
         for id in names {
             let Some(name) = k.spelling(id).map(str::to_owned) else {
                 continue;
@@ -626,16 +643,16 @@ impl Program {
                 }
                 Dispatch::Incomplete(target) => {
                     self.blocked.insert(name.clone());
-                    unsupported.insert(name, target);
+                    fallback.insert(name, Fallback::Incomplete(target));
                 }
             }
         }
         if self.predicates.is_empty()
-            && unsupported.is_empty()
+            && fallback.is_empty()
             && self.blocked.is_empty()
             && self.projections.values().all(|p| !p.steps.is_empty())
         {
-            for (i, route) in self.resolve_families(k, &unsupported, premises, None)? {
+            for (i, route) in self.resolve_families(k, &fallback, premises, None)? {
                 self.queries[i].family_route = Some(route);
             }
             return Ok(());
@@ -660,7 +677,7 @@ impl Program {
             if label == "decide" {
                 continue;
             }
-            if let Some(name) = unsupported.get(&c.name) {
+            if let Some(Fallback::Incomplete(name)) = fallback.get(&c.name) {
                 self.blocked.insert(name.clone());
             }
             let selection = self.projections.get(c.identity());
@@ -706,6 +723,39 @@ impl Program {
             k.tick()?;
             active.insert((c.name.as_str(), c.head.len()));
         }
+        self.resolution.retain(|_, ids| {
+            ids.retain(|id| !covered.contains(id));
+            !ids.is_empty()
+        });
+        // A rigid fact without a telescope enters the resolution index
+        // only if it has no projected clause. Check each target family
+        // once, even when several aliases share it. Another fact in
+        // the same family can still supply an ordinary clause.
+        let mut checked = HashMap::new();
+        for (name, view) in &self.predicates {
+            if self.resolution.is_empty() {
+                break;
+            }
+            k.tick()?;
+            let family = k.lookup(&view.family)?;
+            let Some(ids) = self.resolution.get(&Some(family)) else {
+                continue;
+            };
+            let needed = match checked.entry(family) {
+                std::collections::hash_map::Entry::Vacant(entry) => {
+                    k.charge(ids.len());
+                    k.check_budget()?;
+                    *entry.insert(
+                        ids.iter()
+                            .any(|&id| k.rigid_head(k.constant_type(id)) == Some(family)),
+                    )
+                }
+                std::collections::hash_map::Entry::Occupied(entry) => *entry.get(),
+            };
+            if needed {
+                fallback.insert(name.clone(), Fallback::Fact(view.arity));
+            }
+        }
         self.predicates.retain(|name, view| {
             view.written = !view.erased.is_empty() && active.contains(&(name.as_str(), view.arity));
             let available = active.contains(&(view.family.as_str(), view.width()));
@@ -713,10 +763,6 @@ impl Program {
                 self.blocked.insert(name.clone());
             }
             available
-        });
-        self.resolution.retain(|_, ids| {
-            ids.retain(|id| !covered.contains(id));
-            !ids.is_empty()
         });
         if !self.blocked.is_empty() {
             // A caller cannot claim exhaustive coverage through a premise
@@ -748,7 +794,7 @@ impl Program {
                 }
             }
         }
-        for (i, route) in self.resolve_families(k, &unsupported, premises, Some(&active))? {
+        for (i, route) in self.resolve_families(k, &fallback, premises, Some(&active))? {
             self.queries[i].family_route = Some(route);
         }
         Ok(())

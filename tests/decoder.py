@@ -2384,6 +2384,17 @@ via : branch -> leaf -> alias h
         wrong = closed + "%query accept pick pick"
         assert "undefined relation accept/2" in run(wrong, "--bits", "-", error=True)
 
+        # Forwarding the same query through an alias can hide the
+        # missing fact both with and without a first-order peer.
+        view = "view : t -> type = accept\n"
+        calls(closed + view, "view pick", ["ok"], "")
+        calls(closed + view + "out : type\nuse : view pick -> out\n", "out", ["use ok"], "")
+        selected = lift_key + "bad : t\n%synth pick : t\n" + family_key + view + "%check ok : view pick\n"
+        calls(selected, "view pick", ["ok"], "pick = lift (x => x)")
+        peers = selected + "peer : accept pick\nother : view pick\n"
+        calls(peers, "view pick", ["ok", "peer", "other"], "pick = lift (x => x)")
+        assert run(peers + "%query all view pick").count("view pick") == 3
+
         # An open answer retains the lambda binder and the braces of
         # applications inside its body. Replay the actual printed claim.
         indexed = (lift_key + "id : {0 a : type} -> a -o a\naccept : t -> type\n"
