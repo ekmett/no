@@ -238,29 +238,25 @@ impl Search<'_> {
         // A closed linear spine must cover every remaining resource. This
         // necessary condition prunes the selected prefix without changing
         // the order or weights of any alternative at its parent.
-        if self.address.is_some()
-            && self.ordinary()
+        if self.ordinary()
             && plan.depth.is_some()
             && self.request.limit == 0
             && self.request.exact.is_none()
             && stack.iter().all(|frame| matches!(frame, Frame::Close(_)))
             && plan.available.contains(&Qty::One)
-        {
-            if !self
+            && !self
                 .limits
                 .support
                 .as_ref()
                 .is_some_and(|b| b.applies(&plan))
-            {
-                self.limits.support = Some(super::ports::Support::new(self, &plan)?);
-            }
-            if self.limits.support.as_ref().unwrap().impossible(
-                self.k,
-                &mut self.limits.credit,
-                &plan,
-            )? {
+        {
+            // Check a new spine once. The decoder uses its remaining
+            // support to choose promising inputs for each next slot.
+            let support = super::ports::Support::new(self, &plan)?;
+            if support.impossible(self.k, &mut self.limits.credit, &plan)? {
                 return Ok(Step::Return(None));
             }
+            self.limits.support = Some(support);
         }
         if matches!(need.argument, Argument::Choose(_) | Argument::Fixed(_)) {
             let w = WitnessGoal::new(

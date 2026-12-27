@@ -390,7 +390,7 @@ pub fn display(k: &mut Kernel, t: Id) -> Result<String, String> {
 
 impl Search<'_> {
     fn ordinary(&self) -> bool {
-        self.address.as_ref().is_none_or(|(d, _)| d.ordinary())
+        self.address.as_ref().is_some_and(|(d, _)| d.ordinary())
     }
 
     fn boundary(&mut self, target: Target<'_>) {
@@ -706,15 +706,45 @@ impl Search<'_> {
         self.k.class_methods(class).map(|_| i)
     }
 
+    // Rigid result heads survive weakening and substitution. A function
+    // cannot have such a head, and its domain is invariant (including
+    // for nat and int, since widening applies to values).
+    fn mismatch(&self, left: Id, right: Id) -> bool {
+        match (self.k.rigid_head(left), self.k.rigid_head(right)) {
+            (Some(x), Some(y)) => x != y,
+            (Some(_), None) => matches!(self.k.node(right), Pi(..)),
+            (None, Some(_)) => matches!(self.k.node(left), Pi(..)),
+            _ => false,
+        }
+    }
+
+    fn product_fits(&mut self, mut ty: Id, mut goal: Id) -> Result<bool, String> {
+        while let (Pi(q, a, body, _), Pi(r, b, tail, _)) = (self.k.node(ty), self.k.node(goal)) {
+            self.k.tick()?;
+            if q != r || self.mismatch(a, b) {
+                return Ok(false);
+            }
+            ty = body;
+            goal = tail;
+        }
+        Ok(!self.mismatch(ty, goal))
+    }
+
+    fn atom_type(&self, head: Id) -> Option<Id> {
+        match self.k.node(head) {
+            Var(i) => Some(self.domains[self.domains.len() - 1 - i]),
+            Const => Some(self.k.constant_type(head)),
+            _ => None,
+        }
+    }
+
     // Discard impossible short spines before enumerating their arguments.
     // Unfold aliases while tracking a dictionary's carrier. Without this
     // constraint a class method could appear to take every possible
     // argument tuple at a stuck predicate in a later premise.
     fn possible(&mut self, head: Id, mut arity: usize, goal: Id) -> Result<bool, String> {
-        let mut ty = match self.k.node(head) {
-            Var(i) => self.domains[self.domains.len() - 1 - i],
-            Const => self.k.constant_type(head),
-            _ => return Ok(true),
+        let Some(mut ty) = self.atom_type(head) else {
+            return Ok(true);
         };
         let want = self.k.node(goal);
         let mut depth = 0usize;
@@ -738,7 +768,13 @@ impl Search<'_> {
                     arity -= 1;
                     ty = b;
                 }
-                Pi(q, _, _, _) => return Ok(matches!(want,Pi(r,_,_,_) if r==q)),
+                Pi(..) => {
+                    return if matches!(want, Pi(..)) {
+                        self.product_fits(ty, goal)
+                    } else {
+                        Ok(false)
+                    }
+                }
                 Var(i) if i < depth && carrier == Some(depth - i) => {
                     // A resolved implicit dictionary requires a named
                     // carrier or a local type parameter. Neither can
@@ -1041,11 +1077,7 @@ impl Search<'_> {
             }
             if !inspected {
                 inspected = true;
-                let ty = match self.k.node(head) {
-                    Var(i) => Some(self.domains[self.domains.len() - 1 - i]),
-                    Const => Some(self.k.constant_type(head)),
-                    _ => None,
-                };
+                let ty = self.atom_type(head);
                 let locals = Hypotheses {
                     domains: &self.domains,
                     givens: &self.givens,
@@ -1101,7 +1133,7 @@ impl Search<'_> {
         let mut choices = Vec::new();
         for &head in atoms {
             if let Target::Proof(goal) = target {
-                if matches!(self.k.node(goal), Pi(..)) && !self.possible(head, 0, goal)? {
+                if goal != self.k.void() && !self.possible(head, 0, goal)? {
                     continue;
                 }
             }
@@ -1110,7 +1142,34 @@ impl Search<'_> {
             }
         }
         let mut seen = SpineSet::default();
+        let want = self.k.rigid_head(match target {
+            Target::Proof(goal) => goal,
+            Target::Witness(w) => w.ty,
+        });
         for &head in atoms {
+            self.k.tick()?;
+            if let Some(mut ty) = self.atom_type(head) {
+                // A rigid atom cannot expose a telescope. For a rigid
+                // goal, a visible product must also end in that family,
+                // modulo a possible widening. Check this before copying
+                // and instantiating a long dependent telescope.
+                if self.k.rigid_head(ty).is_some() {
+                    continue;
+                }
+                if let Some(want) = want {
+                    while let Pi(_, _, body, _) = self.k.node(ty) {
+                        self.k.tick()?;
+                        ty = body;
+                    }
+                    if self
+                        .k
+                        .rigid_head(ty)
+                        .is_some_and(|got| got != want && !(got == NAT && want == INT))
+                    {
+                        continue;
+                    }
+                }
+            }
             let mut short = match self.plan(target, head, depth)? {
                 Some(Candidate::Rule(plan)) => {
                     choices.push(Choice::Rule(plan));
@@ -1177,7 +1236,6 @@ impl Search<'_> {
         if depth == 0 {
             return Ok(None);
         }
-        self.k.tick()?;
         let d = self.domains.len();
         let (goal, mut available, limit) = match target {
             Target::Proof(ty) => (ty, self.grades.clone(), self.request.limit),
