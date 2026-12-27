@@ -1,4 +1,4 @@
-import Borrow
+import Interleaved
 
 open No.Montgomery No.Limbs
 
@@ -16,8 +16,11 @@ def main : IO Unit := do
       for y in edges ++ [radix%q, radix*radix%q] do
         let xs := words x
         let ys := words y
-        let some out := No.Borrow.multiply limb xs ys qs
+        let some old := No.Borrow.multiply limb xs ys qs
           | throw (IO.userError "scratch overflow or uncancelled word")
+        let w (v : List Nat) : No.Interleaved.Words := ⟨v[0]!,v[1]!,v[2]!,v[3]!⟩
+        let out := No.Interleaved.multiply (w xs) (w ys) qs[2]! qs[3]!
+        unless old = out do throw (IO.userError "routines differ")
         let result := value limb out
         unless result = mont limb q 4 x y && result < q && result*radix%q = x*y%q do
           throw (IO.userError "invalid reduction")

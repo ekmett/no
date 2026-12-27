@@ -278,7 +278,7 @@ jobs:
         if: env.FULL == 'true'
         run: |
           cargo build --locked --release --manifest-path proof/Cargo.toml --example check_limbs
-          (cd formal && lake build Borrow && lake env lean -DwarningAsError=true --run MontCases.lean > "$RUNNER_TEMP/cases")
+          (cd formal && lake build Interleaved && lake env lean -DwarningAsError=true --run MontCases.lean > "$RUNNER_TEMP/cases")
           proof/target/release/examples/check_limbs < "$RUNNER_TEMP/cases"
       # A full run builds from source. After all checks pass, collect the
       # verified module outputs separately from native objects and binaries.

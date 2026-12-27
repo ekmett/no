@@ -1833,8 +1833,10 @@ bit-reversal swap order and the result of increasing block-size passes.
 have been written, proves the running twiddle invariant and shows that
 all sweeps preserve those evaluations. The [Montgomery argument](formal/Montgomery.lean) proves the
 encoded arithmetic. [Limb accumulation](formal/Limbs.lean) and
-[borrow propagation](formal/Borrow.lean) cover the nine-word scratch
-buffer and final subtraction over bounded naturals. Machine address
+[borrow propagation](formal/Borrow.lean) cover a nine-word reference
+routine and its final subtraction over bounded naturals. The Rust code
+interleaves multiplication and reduction in four words. [The refinement](formal/Interleaved.lean)
+proves that it returns the same words. Machine address
 bounds and general correspondence to the compiled Rust loops remain
 separate obligations. [Rust tests](proof/src/field.rs) also compare all
 outputs with direct Horner evaluation on small domains.
