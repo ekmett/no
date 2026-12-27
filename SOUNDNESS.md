@@ -1994,6 +1994,26 @@ comparison to a receipt followed by a seating record. The proof assumes
 reliable reads. It makes no claim about filesystem failures or privacy
 of the read schedule.
 
+[`Series.Adaptive.Stream.Sequence.release`](formal/SeriesSequence.lean)
+specializes the adaptive comparison to `r` scheduled attempts on the
+same supported LF sequence. Fix the public path, source bytes,
+caller and prior nonce history. After seeing the public history the
+writer can supply a graph or request source-only search. At least one
+request must be able to prepare a job, and each request actually
+reached must prepare successfully. A rejected graph or failed search
+is a preparation error. A sampling refusal consumes its position
+and contributes a false verdict.
+
+The reader checks the same source-only claim as `--verify-gold-spine`.
+The comparison concerns the private requests, including the choice
+of graph or search. It uses the adaptive bounds above with `Qpre`
+prelude calls and `Qpost = M + r · GoldFinish.perFile 256` for `M`
+later caller queries plus the readers. It assumes reliable handles,
+a fresh independent uniform tape for each padded attempt and a
+sufficiently large shared finite ideal suite. It gives no concrete
+privacy guarantee. The public graph of `--verify-gold-events` is
+outside this comparison.
+
 ### Plain proofs over several primes
 
 For a positive retained divisor cap `C`,

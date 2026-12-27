@@ -1367,13 +1367,29 @@ graph and identifies every decoded goal and proof term with its submitted
 root. Selecting `lift token` and selecting `mx px` remain distinct even
 if the former unfolds to the latter.
 
+A successfully published target already meets the search preflight.
+If the default selector finishes within its fuel limit,
+[`Target.solve_iff`](GoldSequenceSearch.lean) shows that the solver
+returns an encoded record exactly when the framed plan has a checked
+assignment. [`Target.represented_iff`](GoldSequenceSearch.lean) equates
+feasibility with the existence of choices satisfying the selected tier.
+The proof-only `solveAt` agrees with the public solver's successful
+results at 1,000,000 units. `solveAt_total` gives a finite sufficient
+allowance for each compiled target. It can exceed the default.
+
+For a file decoding to that target's source, the same non-exhaustion
+condition makes [job preparation](GoldSequenceSearch.lean) for
+`--prove-gold-spine` without a graph equivalent to feasibility in
+either mode. Issuing a proof still requires the writer to run
+successfully. In particular the sampler can refuse.
+
 Completeness is relative to these rows and constraints. Arithmetic
 queries and `%query all` are outside this fragment. A graph can pass
 `--verify-relative` yet use a proof term or a concrete goal that no row
 offers. For example, conversion can justify a repeated variable in the
 graph when its two occurrences use different names. A projection refusal
-says nothing about other callers. A bounded search miss gives no proof
-of absence. Even inconsistency of the finite plan only excludes its
+says nothing about other callers. Exhaustion leaves feasibility unresolved.
+Even inconsistency of the finite plan only excludes its
 represented choices. A source or forced row may already determine a witness.
 
 A single `%synth` goal without queries keeps its original interpretation,
@@ -11154,6 +11170,21 @@ read error from a sampler refusal. A refusal records no file and a
 false verdict. A request beyond the schedule keeps earlier verdicts
 and returns no client result. A request with a scheduled position
 but no tape has no transcript result.
+
+[`SeriesSequence`](SeriesSequence.lean) connects the padded
+`GoldSpineDispatch.Sequence` writer and reader to the same stream runner.
+A reversible private tag distinguishes a supplied graph, even an empty
+one, from a request to search. The tag never enters the public files.
+`command_ready_iff` equates eligibility with successful job preparation.
+`issued` identifies the bytes from the actual prepared job with a full
+entropy tape. `verified` checks any proof against the fixed source,
+independently of the request.
+
+For repeated attempts, `Sequence.release` specializes the
+[adaptive comparison](../SOUNDNESS.md#choosing-each-private-input-from-the-public-history)
+to policies that may change requests after a release or refusal. The
+public source and attempt cap stay fixed. The theorem uses the same
+observer budgets and charges as `Stream.audited`.
 
 For eligible requests with full tapes and reliable handles,
 [observations_by](SeriesStream.lean) rules out these preparation,
