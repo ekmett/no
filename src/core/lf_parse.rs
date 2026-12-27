@@ -2630,7 +2630,45 @@ fn with_answer<T>(
     read: impl FnOnce(&mut Kernel, Id, Id, Vec<Word>) -> Result<T, String>,
 ) -> Result<(T, usize), String> {
     let mut left = limit;
-    let result = k.isolated(&mut left, |k| {
+    let result = isolated_answer(k, q, text, &mut left, mode, read);
+    result.map(|value| (value, limit - left))
+}
+
+/// A mixed census owns a single walk budget. Charge the current slice
+/// for numeric replay and readback even when the proposed claim fails.
+pub fn read_numeric<T>(
+    k: &mut Kernel,
+    q: &crate::frontend::Query,
+    text: &str,
+    read: impl FnOnce(&mut Kernel, Id) -> Result<T, String>,
+) -> Result<T, String> {
+    let start = k.remaining_steps();
+    let mut left = start;
+    let result = isolated_answer(
+        k,
+        q,
+        text,
+        &mut left,
+        ClaimMode::Numeric,
+        |k, goal, _, _| {
+            #[cfg(all(test, feature = "bench"))]
+            k.answer_phase(Phase::Key);
+            read(k, goal)
+        },
+    );
+    k.charge(start - left);
+    result
+}
+
+fn isolated_answer<T>(
+    k: &mut Kernel,
+    q: &crate::frontend::Query,
+    text: &str,
+    left: &mut usize,
+    mode: ClaimMode,
+    read: impl FnOnce(&mut Kernel, Id, Id, Vec<Word>) -> Result<T, String>,
+) -> Result<T, String> {
+    let result = k.isolated(left, |k| {
         #[cfg(all(test, feature = "bench"))]
         k.answer_phase(Phase::Parse);
         let mut proof = Parser::new(text)?;
@@ -2643,10 +2681,10 @@ fn with_answer<T>(
         }
         read(k, goal, term, inputs)
     });
-    if left == 0 {
+    if *left == 0 {
         return Err("LF answer budget exhausted".into());
     }
-    result.map(|value| (value, limit - left))
+    result
 }
 
 enum Input<'a> {

@@ -6,6 +6,7 @@ use crate::number::{one, zero, Pool, Word};
 use crate::solver;
 use std::collections::HashMap;
 mod answers;
+pub(crate) use answers::Mixed;
 mod queries;
 #[cfg(all(test, feature = "bench"))]
 mod range_law;
@@ -151,6 +152,7 @@ pub struct Decoder {
 
     pub pending: usize,
     ordinary: bool,
+    pub(crate) census: bool,
     preferred: Option<usize>,
     pub(crate) combined: bool,
     pub(crate) incomplete: bool,
@@ -189,6 +191,7 @@ impl Decoder {
 
             pending: 0,
             ordinary: matches!(walk.mode, Mode::Ordinary),
+            census: matches!(walk.mode, Mode::Answers),
             preferred: None,
             incomplete: false,
             combined: false,

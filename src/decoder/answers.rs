@@ -2,8 +2,9 @@
 //! This table belongs to the whole walk, independent of checkpoint retention.
 use super::{solver, Decoder, Draw, Tape};
 use crate::frontend::{Program, Query, Term};
-use crate::lf::{Id, Kernel, Node};
+use crate::lf::{Binder, Id, Kernel, Node, INT, NAT, TYPE};
 use crate::number::{decimal_limbs, Digits, Pool};
+use crate::scalar::Sort;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write;
@@ -19,7 +20,7 @@ enum Part {
 }
 
 #[derive(Eq, PartialEq)]
-pub(super) struct Key(Box<[Part]>);
+pub(crate) struct Key(Box<[Part]>);
 
 fn arguments(parts: &[Part]) -> impl Iterator<Item = &[Part]> {
     parts.chunk_by(|_, b| matches!(b, Part::Limb(_)))
@@ -48,6 +49,14 @@ impl Ord for Key {
         }
         // Every shared argument has the same representation length.
         self.0.len().cmp(&other.0.len())
+    }
+}
+
+impl Key {
+    fn checked(k: &mut Kernel, q: &Query, path: &str) -> Result<Self, String> {
+        let mut parts = Vec::new();
+        checked(k, q, path, &mut parts)?;
+        Ok(Self(parts.into_boxed_slice()))
     }
 }
 
@@ -89,15 +98,15 @@ fn read(k: &mut Kernel, goal: Id, key: &mut Vec<Part>) -> Result<(), String> {
 
 fn render(key: &Key, head: &str, program: &Program) -> String {
     let mut name = String::new();
-    write_key(&mut name, &key.0, head, program);
+    write_key(&mut name, &key.0, head, |i| program.implicit(head, i));
     name
 }
 
-fn write_key(name: &mut String, key: &[Part], head: &str, program: &Program) {
+fn write_key(name: &mut String, key: &[Part], head: &str, implicit: impl Fn(usize) -> bool) {
     name.push_str(head);
     for (i, arg) in arguments(key).enumerate() {
         let negative = matches!(arg[0], Part::Negative);
-        let (open, close) = if program.implicit(head, i) {
+        let (open, close) = if implicit(i) {
             (" {", "}")
         } else if negative {
             (" (", ")")
@@ -186,6 +195,112 @@ pub(super) struct Table {
     classes: BTreeMap<Key, usize>,
     trace: Option<Trace>,
     evidence: Option<Vec<String>>,
+}
+
+// The query and its signature belong to a single assignment. Keep
+// only the common public shape and owned numbers across LF rewinds.
+#[derive(PartialEq, Eq)]
+struct Schema {
+    head: String,
+    all: bool,
+    fields: Vec<(Sort, bool)>, // scalar sort and implicit visibility
+}
+
+pub(crate) struct Mixed {
+    schema: Option<Schema>,
+    table: Table,
+}
+
+impl Mixed {
+    pub(crate) fn new(proof: bool, log: bool) -> Self {
+        Self {
+            schema: None,
+            table: Table::new(proof, log),
+        }
+    }
+
+    // Check the telescope even if this particular query has no answer.
+    pub(crate) fn check(&mut self, k: &mut Kernel, program: &Program) -> Result<(), String> {
+        let [q] = program.queries.as_slice() else {
+            return Err("--draw-answers requires one typed scalar query".into());
+        };
+        let Term::Call(head, args) = &q.pattern()[q.root] else {
+            return Err("--draw-answers requires a typed scalar query".into());
+        };
+        if !q.typed(k) {
+            return Err("--draw-answers requires a typed scalar query".into());
+        }
+        let mut ty = k.constant_type(k.lookup(head)?);
+        let mut fields = Vec::new();
+        for _ in args {
+            let pi = k.whnf(ty)?;
+            let Node::Pi(_, dom, body, binder) = k.node(pi) else {
+                return Err("--draw-answers requires a direct scalar query".into());
+            };
+            let sort = match k.whnf(dom)? {
+                NAT => Sort::Nat,
+                INT => Sort::Int,
+                _ => return Err("--draw-answers requires nat or int arguments".into()),
+            };
+            fields.push((sort, binder == Binder::Implicit));
+            ty = body;
+        }
+        if k.whnf(ty)? != TYPE {
+            return Err("--draw-answers requires a direct scalar query".into());
+        }
+        let shape = Schema {
+            head: head.clone(),
+            all: q.all,
+            fields,
+        };
+        if let Some(first) = &self.schema {
+            if *first != shape {
+                return Err("--draw-answers query signature changes between assignments".into());
+            }
+        } else {
+            self.schema = Some(shape);
+        }
+        Ok(())
+    }
+
+    // Read only the checked query claim. The proof retained by record
+    // below includes all its preceding bindings and private inputs.
+    pub(crate) fn key(&self, k: &mut Kernel, q: &Query, claim: &str) -> Result<Key, String> {
+        let mut parts = Vec::new();
+        crate::lf_parse::read_numeric(k, q, claim, |k, goal| read(k, goal, &mut parts))?;
+        let key = Key(parts.into_boxed_slice());
+        let shape = self.schema.as_ref().ok_or("missing query signature")?;
+        let sorts = arguments(&key.0).map(|a| match a[0] {
+            Part::Nat => Sort::Nat,
+            Part::Negative | Part::Nonnegative => Sort::Int,
+            Part::Limb(_) => unreachable!("missing argument tag"),
+        });
+        if !sorts.eq(shape.fields.iter().map(|f| f.0)) {
+            return Err("checked answer disagrees with its query signature".into());
+        }
+        Ok(key)
+    }
+
+    pub(crate) fn record(&mut self, d: &Decoder, row: Option<(Key, &str)>) -> Result<(), String> {
+        if d.incomplete {
+            return Err("unresolved branch in answer enumeration".into());
+        }
+        self.table.record(d, row)
+    }
+
+    pub(crate) fn draw(self, seed: u64) -> Result<Option<String>, String> {
+        if !self.table.covered.is_one() {
+            return Err("incomplete path coverage".into());
+        }
+        let Some(shape) = self.schema else {
+            return Ok(None);
+        };
+        self.table.emit_with(seed, shape.all, |key| {
+            let mut text = String::new();
+            write_key(&mut text, &key.0, &shape.head, |i| shape.fields[i].1);
+            text
+        })
+    }
 }
 
 fn checked(k: &mut Kernel, q: &Query, path: &str, key: &mut Vec<Part>) -> Result<usize, String> {
@@ -287,7 +402,7 @@ pub(super) fn all(
         p.rewind(mark);
         let Ok(checked) = result else { return Ok(None) };
         checked?;
-        write_key(&mut out, &read.key, head, program);
+        write_key(&mut out, &read.key, head, |i| program.implicit(head, i));
         out.push('\n');
     }
     Ok(Some(out))
@@ -307,10 +422,7 @@ impl Table {
         }
     }
 
-    fn insert(&mut self, k: &mut Kernel, q: &Query, path: &str) -> Result<usize, String> {
-        let mut parts = Vec::new();
-        checked(k, q, path, &mut parts)?;
-        let key = Key(parts.into_boxed_slice());
+    fn insert(&mut self, key: Key, path: &str) -> usize {
         let next = self.classes.len();
         let index = *self.classes.entry(key).or_insert_with(|| {
             if let Some(evidence) = &mut self.evidence {
@@ -321,7 +433,7 @@ impl Table {
             }
             next
         });
-        Ok(index)
+        index
     }
 
     // No path masses are requested. Only exhaustion of the solver stack
@@ -340,7 +452,10 @@ impl Table {
             q,
             pool,
             false,
-            solver::Output::Census(k, &mut |k, path| self.insert(k, q, path).map(|_| ())),
+            solver::Output::Census(k, &mut |k, path| {
+                self.insert(Key::checked(k, q, path)?, path);
+                Ok(())
+            }),
             &mut budget,
         )?;
         self.emit(seed, q, program)
@@ -356,20 +471,23 @@ impl Table {
         if d.pending != 0 || d.too_wide || path == "budget_exhausted\n" {
             return Ok(()); // The scheduler still owns this interval.
         }
-        let mass = d.range.as_ref().unwrap().mass();
-        match path {
+        let row = match path {
             "unresolved\n" => return Err("unresolved branch in answer enumeration".into()),
-            "no_answer\n" => {
-                if let Some(trace) = &mut self.trace {
-                    trace.failed.add(mass)?;
-                }
+            "no_answer\n" => None,
+            _ => Some((Key::checked(k, q, path)?, path)),
+        };
+        self.record(d, row)
+    }
+
+    fn record(&mut self, d: &Decoder, row: Option<(Key, &str)>) -> Result<(), String> {
+        let mass = d.range.as_ref().unwrap().mass();
+        if let Some((key, path)) = row {
+            let index = self.insert(key, path);
+            if let Some(trace) = &mut self.trace {
+                trace.counts[index].add(mass)?;
             }
-            _ => {
-                let index = self.insert(k, q, path)?;
-                if let Some(trace) = &mut self.trace {
-                    trace.counts[index].add(mass)?;
-                }
-            }
+        } else if let Some(trace) = &mut self.trace {
+            trace.failed.add(mass)?;
         }
         self.covered.add(mass)
     }
@@ -390,6 +508,15 @@ impl Table {
         let Term::Call(head, _) = &q.nodes[q.root] else {
             return Err("expected a predicate".into());
         };
+        self.emit_with(seed, q.all, |key| render(key, head, program))
+    }
+
+    fn emit_with(
+        self,
+        seed: u64,
+        all: bool,
+        display: impl Fn(&Key) -> String,
+    ) -> Result<Option<String>, String> {
         let n = self.classes.len();
         let log = self.trace.is_some();
         if let Some(trace) = self.trace {
@@ -404,7 +531,7 @@ impl Table {
                     "class paths={} mass={} {}",
                     count.paths,
                     count.mass.binary(),
-                    render(key, head, program)
+                    display(key)
                 );
             }
         }
@@ -413,7 +540,7 @@ impl Table {
         }
         let mut out = String::new();
         let mut emit = |n: usize, key: &Key| {
-            let name = render(key, head, program);
+            let name = display(key);
             if log {
                 eprintln!("probability=1/{n} {name}");
             }
@@ -422,7 +549,7 @@ impl Table {
         };
         let mut tape = Tape::new();
         let mut rng = Draw(seed);
-        if !q.all {
+        if !all {
             // The same first rank as permutation(), without a second
             // collection of all keys. Coverage is already complete.
             let rank = tape.below(n, &mut rng);
@@ -439,9 +566,7 @@ impl Table {
             #[cfg(all(test, feature = "bench"))]
             if let Some(saved) = self.evidence {
                 super::range_law::retained(
-                    self.classes
-                        .iter()
-                        .map(|(k, &i)| (render(k, head, program), i)),
+                    self.classes.iter().map(|(k, &i)| (display(k), i)),
                     saved,
                 );
             }
@@ -489,6 +614,52 @@ fn slots(count: usize, mut tape: Tape, mut rng: Draw) -> impl Iterator<Item = (u
 // independent fair bits. swap_remove leaves every other key exactly once.
 fn permutation<T>(mut live: Vec<T>, tape: Tape, rng: Draw) -> impl Iterator<Item = (usize, T)> {
     slots(live.len(), tape, rng).map(move |(n, slot)| (n, live.swap_remove(slot)))
+}
+
+#[test]
+fn mixed_key_replay_spends_the_slice_on_success_and_failure() -> Result<(), String> {
+    let mut k = Kernel::new(10_000);
+    let mut parser = crate::discovery::parser("p : nat -> type\nf : p 1\n%query p _")?;
+    parser.run(&mut k, false)?;
+    let program = parser.into_program().0;
+    let q = &program.queries[0];
+    let mut table = Mixed::new(false, false);
+    table.check(&mut k, &program)?;
+    let text = "%check f : p 1\n";
+    let before = k.remaining_steps();
+    let (_, cost) =
+        crate::lf_parse::measured_numeric(&mut k, q, text, |k, g| read(k, g, &mut Vec::new()))?;
+    assert_eq!(k.remaining_steps(), before);
+    table.key(&mut k, q, text)?;
+    assert_eq!(k.remaining_steps(), before - cost);
+    let spare = k.remaining_steps();
+    assert!(table.key(&mut k, q, "%check f : p 2\n").is_err());
+    assert!(k.remaining_steps() < spare);
+    k.charge(k.remaining_steps() - cost);
+    assert!(table.key(&mut k, q, text).is_err());
+    assert_eq!(k.remaining_steps(), 0);
+    Ok(())
+}
+
+#[test]
+fn mixed_census_requires_one_schema_even_on_failed_queries() -> Result<(), String> {
+    let mut table = Mixed::new(false, false);
+    let mut check = |src| {
+        let mut k = Kernel::new(10_000);
+        let mut parser = crate::discovery::parser(src)?;
+        parser.run(&mut k, false)?;
+        table.check(&mut k, &parser.into_program().0)
+    };
+    check("p : nat -> type\nf : p 1\n%query p 2")?;
+    check("p : nat -> type\ng : p 2\n%query p 2")?;
+    for src in [
+        "p : int -> type\nf : p 1\n%query p 2",
+        "p : {0 x : nat} -> type\nf : p {1}\n%query p {2}",
+        "q : nat -> type\nf : q 1\n%query q 2",
+    ] {
+        assert!(check(src).unwrap_err().contains("signature changes"));
+    }
+    Ok(())
 }
 
 #[test]

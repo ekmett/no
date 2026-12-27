@@ -225,9 +225,8 @@ fn drive(
     };
     let ordinary = matches!(walk.mode, Mode::Ordinary);
     let all = !proof && all_queries;
-    if matches!(walk.mode, Mode::Answers) {
-        return Err("--draw-answers requires a typed scalar query without synthesis".into());
-    }
+    let mut census =
+        matches!(walk.mode, Mode::Answers).then(|| crate::decoder::Mixed::new(proof, walk.log));
     let budget = if ordinary {
         request.remaining().min(budget)
     } else {
@@ -256,11 +255,12 @@ fn drive(
         walk,
         &mut Pool::new(),
         budget,
-        all || !proof && matches!(walk.mode, Mode::Tree(_)),
-        (proof || ordinary && !all).then_some(header.as_str()),
+        census.is_some() || all || !proof && matches!(walk.mode, Mode::Tree(_)),
+        (census.is_none() && (proof || ordinary && !all)).then_some(header.as_str()),
         |d, p, left| {
             d.combined = true;
             let mut reply = None;
+            let mut key = None;
             let attempt = request.follow(left, ordinary && !all, |k, goal| match goal {
                 Obligation::Fill(source, request) => {
                     requested |= matches!(request, Request::Synthesize(_));
@@ -274,7 +274,13 @@ fn drive(
                     }
                     crate::prepare_queries(k, program, jit, false)?;
                     queried = true;
+                    if let Some(table) = &mut census {
+                        table.check(k, program)?;
+                    }
                     let result = queries::path(k, program, objects, d, p, output)?;
+                    if let (Some(table), Some(claim)) = (&census, &result) {
+                        key = Some(table.key(k, &program.queries[0], claim)?);
+                    }
                     if let (Some(checker), Some(claims)) = (&mut verifier, &result) {
                         let start = k.remaining_steps();
                         let mut left = start;
@@ -293,6 +299,28 @@ fn drive(
             }
             if attempt.is_err() {
                 request.check_budget()?;
+            }
+            // Pending addresses and watchdog yields still belong to the
+            // scheduler. Charge a completed interval only after follow
+            // has accepted the entire declaration and query sequence.
+            if let Some(table) = &mut census {
+                if d.pending != 0 {
+                    return Ok("no_answer\n".into());
+                }
+                let text = attempt?;
+                let row = match (&text, key) {
+                    (Some(text), Some(key)) => Some((key, text.as_str())),
+                    (None, None) => None,
+                    _ => return Err("incomplete checked answer".into()),
+                };
+                table.record(d, row)?;
+                // Even trace output must not publish an unselected proof.
+                return Ok(if text.is_some() {
+                    "checked\n"
+                } else {
+                    "no_answer\n"
+                }
+                .into());
             }
             match attempt {
                 Ok(Some(text)) => {
@@ -323,6 +351,16 @@ fn drive(
             }
         },
     )?;
+    if let Some(table) = census {
+        if completion == Completion::Cutoff || !result.is_empty() {
+            return Err(result.trim().into());
+        }
+        return match table.draw(walk.seed)? {
+            Some(answer) => Ok(Some(answer)),
+            None if proof => Err("no_answer".into()),
+            None => Ok(Some("no_answer\n".into())),
+        };
+    }
     if !accepted {
         if completion == Completion::Cutoff {
             if ordinary {

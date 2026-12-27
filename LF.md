@@ -1598,7 +1598,10 @@ another address or depth.
 With `%query all`, `--draw` continues after each success. Distinct
 derivations keep separate intervals even when they print the same
 query answer. [`--draw-answers`](RELATIONS.md#drawing-distinct-scalar-answers)
-requires one direct typed scalar query without synthesis.
+groups complete paths by the values of one direct typed scalar query.
+The same key can arise under different bindings. A proof contains the
+selected path's bindings, query claim and any private inputs. A blocked
+branch or a detected depth cutoff prevents a draw.
 
 ### Repeating an address
 

@@ -20,6 +20,8 @@ pub(super) fn path(
         Output::Decode { proof, .. } => *proof,
         _ => None,
     };
+    let census = d.census;
+    let reconstruct = proof.is_some() || census;
     let witness = matches!(output, Output::Witness);
     let certify = matches!(output, Output::Certify(_));
     let mut result = String::new();
@@ -36,8 +38,12 @@ pub(super) fn path(
         }
         let before = k.remaining_steps();
         let mut left = before;
+        if census && relational::needs_resolution(k, program, q, &mut left)? {
+            k.charge(before - left);
+            return Err("incomplete query coverage in answer enumeration".into());
+        }
         let resolved = if typed && !certify {
-            let target = if proof.is_some() {
+            let target = if reconstruct {
                 relational::Output::Proof(None)
             } else if witness {
                 relational::Output::Witness
@@ -50,6 +56,9 @@ pub(super) fn path(
         };
         k.charge(before - left);
         let resolved = resolved?;
+        if census && matches!(resolved, relational::Resolution::Incomplete) {
+            return Err("unresolved branch in answer enumeration".into());
+        }
         let answer = if let relational::Resolution::Answer(answer) = resolved {
             answer
         } else {
@@ -57,7 +66,7 @@ pub(super) fn path(
                 witness,
                 incomplete: matches!(resolved, relational::Resolution::Incomplete),
             };
-            let target = if proof.is_some() {
+            let target = if reconstruct {
                 solver::Output::Proof(k)
             } else if certify {
                 solver::Output::Certify(k)
@@ -74,7 +83,7 @@ pub(super) fn path(
             let text = answer?;
             // A failed reconstruction rejects this candidate while
             // earlier choices are still live, before publishing it.
-            if proof.is_some() && typed && !text.is_empty() {
+            if !census && proof.is_some() && typed && !text.is_empty() {
                 crate::lf_parse::check_answer(k, q, &text)?;
             }
             text

@@ -196,4 +196,57 @@ with tempfile.TemporaryDirectory() as d:
     assert run(routes) == "p 2\n"
     assert run("--bits", "-", routes) == "- [0/1, 1/1) pick = x\np 2\n"
 
+    # Two fills give three derivations of p 1, one of p 2 and two
+    # failed intervals. The public draw agrees with two direct facts.
+    sample = root / "answers.no"
+    prefix = "one : nat = 1\nother : nat = 2\n%synth pick : nat\n"
+    problem = prefix + "p : nat -> type\nvia : p pick\nfixed : p 1\nbad : lt 1 0 -> p 3\n"
+    draw = ("--draw-answers", "--weight", "via=2")
+    for seed in ("1", "3"):
+        sample.write_text("p : nat -> type\na : p 1\nb : p 2\n%query all p _")
+        reference = run("--draw-answers", "--seed", seed, sample)
+        sample.write_text(problem + "%query all p _")
+        flags = (*draw, "--seed", seed)
+        assert run(*flags, sample) == reference
+        run(*flags, "--proof", sample, reject=True)
+        sample.write_text(problem + "%query p _")
+        answer = run(*flags, sample)
+        assert answer == reference.splitlines(True)[0]
+        text = run(*flags, "--proof", sample)
+        assert f": ({answer.strip()})" in text and text.startswith("pick = ")
+        proof.write_text(text)
+        graph = run(*flags, "--proof-graph", sample)
+        assert run("--compile-proof", proof, sample) == graph
+        for evidence in (text, graph):
+            proof.write_text(evidence)
+            assert run("--verify-proof", proof, sample) == "verified 2 LF obligations\n"
+
+    # Each signed preimage works with either fill. Retain the entire
+    # first witness for the sole key, including its original input.
+    sample.write_text(prefix + "p : int -> type\na : p 4\n%query p (int_mul X X)")
+    assert run("--draw-answers", sample) == "p 4\n"
+    census = subprocess.run([no, "--draw-answers", "--proof", "--trace-draws", sample],
+                            check=True, text=True, capture_output=True, cwd=root, timeout=10)
+    assert "class paths=4 mass=0b1 p 4" in census.stderr
+    first = census.stderr.split(" [", 1)[0].split()[-1]
+    assert census.stdout == run("--range", "--bits", first, "--proof", sample)
+    assert census.stdout.splitlines()[-1] in ("%inputs 2", "%inputs -2")
+    proof.write_text(census.stdout)
+    assert run("--verify-proof", proof, sample) == "verified 2 LF obligations\n"
+
+    sample.write_text(prefix + "p : nat -> type\nbad : lt 1 0 -> p 3\n%query p _")
+    assert run(*draw, sample) == "no_answer\n"
+    run(*draw, "--proof", sample, reject=True)
+    # Even after a successful path, neither an unbounded query nor
+    # an unassigned type in another synthesis branch permits a draw.
+    partial = prefix + "p : nat -> type\nok : p 1\nopen : (0 x : nat) -> p x\n%query p _"
+    blocked = ("out : type\nsafe : out\nrule : {0 t : type}. (t -o t) -o out\n"
+               "%synth chosen : out\np : nat -> type\nok : p 1\n%query p _")
+    for incomplete in [partial, blocked]:
+        sample.write_text(incomplete)
+        assert run("--proof", sample).endswith("%check ok : (p 1)\n")
+        for flags in [(), ("--proof",), ("--proof-graph",)]:
+            assert "unresolved" in run(*draw, *flags, sample, reject=True)
+            assert "budget_exhausted" in run(*draw, *flags, "--steps", "1", sample, reject=True)
+
 print("CLI: one operation, one certificate and valid modifiers in either order")

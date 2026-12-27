@@ -338,11 +338,12 @@ pub(crate) fn path(
     d: &mut Decoder,
     p: &mut Pool,
 ) -> Result<Option<String>, String> {
+    let census = d.census;
     let mut written = HashSet::new();
     let mut s = Search {
         limits: Limits {
             resolution: crate::relational::eligible(k, source, ty)?,
-            watch: depth != Depth::default(),
+            watch: census || depth != Depth::default(),
             deeper: depth.0 > DEFAULT_DEPTH,
             credit: ports::Credit::new(k),
             ..Limits::default()
@@ -359,7 +360,14 @@ pub(crate) fn path(
     };
     let term = s.elaborate(raw, ty)?;
     s.k.check_closed(term, ty, true)?;
-    Ok(Some(s.display(raw)?))
+    let text = s.display(raw)?;
+    // A successful witness cannot certify that a blocked sibling
+    // received an interval. A census also checks the depth boundary.
+    if census && (s.blocked || s.truncated()?) {
+        d.unresolved();
+        return Ok(None);
+    }
+    Ok(Some(text))
 }
 
 pub fn short_trace(k: &mut Kernel, source: Candidates<'_>, ty: Id) -> Result<String, String> {

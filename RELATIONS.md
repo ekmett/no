@@ -3417,7 +3417,7 @@ proving a nogood that survives reorderings.
 ### Drawing distinct scalar answers
 
 `--draw-answers` requires one direct typed query with `nat` or `int`
-arguments and no synthesis requests. Consider this program.
+arguments. Consider this program.
 
 ```
 p : nat -> type
@@ -3443,7 +3443,34 @@ the following totals, with masses written in binary.
 | `p 2` | 1 | 1/8 |
 | Failure | 1 | 1/8 |
 
-For one scalar clause with arithmetic guards, the solver first
+With synthesis, the decoder covers the whole tree of bindings and query
+choices at the default synthesis depth. The query must have the same
+head, arity, scalar sorts and implicit positions under every assignment.
+The walk charges numeric LF replay to the same `--steps` budget as the
+search. Each key retains its first checked witness for proof export,
+including every earlier binding and any `%inputs` trailer. A detected
+synthesis cutoff, unresolved alternative or rejected LF check prevents a
+draw, even if another path has already yielded a key. An exhausted tree
+with no successful paths gives `no_answer`.
+
+```
+one : nat = 1
+other : nat = 2
+%synth pick : nat
+p : nat -> type
+via : p pick
+fixed : p 1
+bad : lt 1 0 -> p 3
+%query all p _
+```
+
+With `--draw-answers --weight via=2 --trace-draws`, the three paths
+to `p 1` have total mass 1/2. The single path to `p 2` has mass 1/4
+and the two failures share the remaining 1/4. Each visible key has
+probability 1/2 of coming first. To obtain one proof, change the last
+line to `%query p _` and add `--proof` or `--proof-graph`.
+
+Without synthesis, for one scalar clause with arithmetic guards, the solver first
 [checks for finite bounds](src/solver/census.rs) on the displayed
 arguments, the original inputs to computed arguments and any private
 constructor parameters. Affine views carry endpoints and holes. The
