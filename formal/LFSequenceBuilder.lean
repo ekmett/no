@@ -1230,49 +1230,60 @@ private def sampledLayout (frame start : Nat) (rows : List Row) : Option (Layout
   guard (compatible rows p)
   return ⟨tier,rows,p,h,rfl,fun _ => rfl⟩
 
--- Earlier positions keep their candidate order. Only the first row
--- can acquire a whole number from a mandatory source operation.
-private def addFixed (ds : Array Entry) (start : Nat)
+-- A direct source operation can propose values only for the exact
+-- declaration slot it names. Preserve all earlier choices in order.
+private def addFixed (ds : Array Entry) (start count : Nat)
     (checks : List LFRelative.Sequence.Check) (sites : List Site) (pins : Schema.Pins)
     (rows : List Row) : Applications.Work (Option (List Row)) := do
-  let g::_ := sites | failure
-  let first::more := rows | failure
-  unless g.binding && g.ty == .nat && pins[0]?.join.isNone do return none
-  Applications.pay (rows.length + 3*first.length + 12*checks.length)
-  let mut known := Std.HashSet.ofList (first.filterMap fun c => match c.term with
-    | .num n => some n
-    | _ => none)
-  let mut extra := []
-  for n in Fixed.offers ds start checks do
-    if known.contains n then continue
-    let some c := g.numeral ds start 1 (.num n) | failure
-    known := known.insert n
-    extra := c::extra
-  if extra.isEmpty then return none
-  let used := rows.foldl (fun n row => n + row.length) 0
-  guard (used + extra.length ≤ 4095)
-  return some ((first ++ extra.reverse)::more)
+  let targets := rows.take count
+  let cells := targets.foldl (fun n row => n + row.length) 0
+  Applications.pay (rows.length + 3*cells + 12*checks.length)
+  let offers := (Fixed.offers ds checks).groupByKey Prod.fst
+  let mut appended := []
+  let mut size := rows.foldl (fun n row => n + row.length) 0
+  let mut grew := false
+  for g in sites, row in targets, i in [:count] do
+    let mut extra := []
+    if g.binding && g.ty == .nat && pins[i]?.join.isNone then
+      let mut known := Std.HashSet.ofList (row.filterMap fun c => match c.term with
+        | .num n => some n
+        | _ => none)
+      for (_,n) in offers.getD (start+i) [] do
+        if known.contains n then continue
+        guard (size < 4095)
+        let some c := g.numeral ds start count (.num n) | failure
+        known := known.insert n
+        extra := c::extra
+        size := size+1
+        grew := true
+    appended := extra.reverse::appended
+  if !grew then return none
+  return some (Applications.append rows appended.reverse)
 
-private def enforce (s : Schedule) (start fuel : Nat) (layout : Layout start) :
+private def enforce (s : Schedule) (frame start fuel : Nat) (layout : Layout start) :
     Option {r : Layout start × Fixed.Coverage // Tested s start r.1.rows r.1.tier r.2} := do
   if clear : s.checks.isEmpty then
     return ⟨(layout,.full),.inl ⟨List.isEmpty_iff.mp clear,rfl⟩⟩
-  if one : s.targets = [start] then
-    match eq : layout.rows with
-    | [] => failure
-    | first::rest =>
-      guard (first.length ≤ 4095 ∧ 3*first.length ≤ fuel)
-      let left := fuel - 3*first.length
-      let results := Fixed.audit s start left (first.map Candidate.term)
-      let mask := results.bits
-      let ⟨q,h⟩ ← (Fixed.attach layout.reduced mask).attach
-      let tier := Tier.checked layout.tier mask
-      have placed : tier.lower (Label.base start) (factors layout.rows) = some q := by
-        have nonempty : (factors layout.rows).isEmpty = false := by simp [eq,factors]
-        simp [tier,Tier.lower,nonempty,layout.lowered,guard,h]
-      return ⟨(⟨tier,layout.rows,q,placed,layout.active,layout.sampled⟩,results.coverage),
-        .inr ⟨one,layout.tier,left,first,rest,eq,rfl,rfl⟩⟩
-  failure
+  let k := Fixed.span s start
+  let sizes := (layout.rows.take k).map List.length
+  let width ← ChoiceRelation.Joint.width sizes 1
+  -- Prepay digit extraction and term lookups for every rank. A single
+  -- visible binding keeps the original replay grant.
+  let fee := if k = 1 then 3*width else
+    s.checks.length + 2*sizes.sum + (3*k+2)*width + ChoiceRelation.Joint.factorFee sizes width
+  guard (0 < k ∧ fee ≤ fuel)
+  let left := fuel-fee
+  let result := Fixed.audit s start left (Fixed.columns layout.rows k) sizes
+  let ⟨q,h⟩ ← (ChoiceRelation.Joint.lower layout.reduced sizes result.bits).attach
+  if s.targets.length > 1 then
+    let slots ← ChoiceRelation.Port.checkedLayout (dimensions layout.rows)
+    guard (Tier.fits frame slots q)
+  let tier := Tier.joint layout.tier sizes result.bits
+  have placed : tier.lower (Label.base start) (factors layout.rows) = some q := by
+    have enough : sizes.length ≤ (factors layout.rows).length := by simp [sizes,factors]; omega
+    simp [tier,Tier.lower,layout.lowered,enough,guard,h]
+  return ⟨(⟨tier,layout.rows,q,placed,layout.active,layout.sampled⟩,result.coverage),
+    .inr ⟨layout.tier,left,rfl,rfl⟩⟩
 
 private inductive Stage where
   | names
@@ -1282,19 +1293,30 @@ private inductive Stage where
   | composed
   | done
 
+-- Keep at most two complete menus for public capacity failures.
+-- A mandatory offer can rescue a value before a wider query window
+-- saturates, or the mandatory offer itself can be too expensive.
+private structure Reserve (start : Nat) where
+  first : Option (Layout start) := none
+  fixed : Option (Layout start) := none
+
 -- Preserve the already covered sites first. Empty sites share the
 -- next allowance before any optional products can spend it.
 private def augment (frame : Nat) (ds : Array Entry) (queries : List Query)
     (checks : List LFRelative.Sequence.Check) (start count : Nat)
     (cached : Option Applications.Index) (sites : List Site) (pins : Schema.Pins) (old : List Row)
-    (fuel : Nat) (previous : Option (Layout start)) : Option (Layout start) := do
+    (fuel : Nat) (previous : Option (Layout start)) :
+    Option (Layout start × Reserve start) := do
+  let multi := !checks.isEmpty && count > 1
+  let mut backup : Reserve start := { first := if multi then previous else none }
   let (idx,fuel) ← (catalog ds start count cached).run fuel
   let (first,left) ← (Applications.rows ds start count idx sites old).run fuel
   let prior := (first.bind (wide frame start)) <|> previous
   let seed := (prior.map Layout.rows).getD (first.getD old)
   let some ((indexed,todo),rem) := (Applications.deeper ds start count idx sites pins seed).run left
-    | prior
+    | return (← prior, backup)
   let preferred := (indexed.bind (wide frame start)) <|> prior
+  if multi && backup.first.isNone then backup := {backup with first := prior}
   let initial := (preferred.map Layout.rows).getD (indexed.getD seed)
   let extend := extendRows frame ds start count idx todo initial
   let mut selected := Selection.mk initial preferred rem
@@ -1303,18 +1325,19 @@ private def augment (frame : Nat) (ds : Array Entry) (queries : List Query)
   let mut entries := none
   let binding := sites.any fun g => g.binding && g.ty == .nat
   for stage in [Stage.names,.patterns,.calls,.callbacks,.composed,.done] do
+    if multi && backup.first.isNone then backup := {backup with first := selected.table}
     if !wideTried && selected.table.isSome then
-      let some next := extend selected false | return ← selected.table
+      let some next := extend selected false | return (← selected.table, backup)
       selected := next
       wideTried := true
     if let .done := stage then break
     if let .callbacks := stage then
       let some full := moreCalls frame ds start count sites pins idx (functions ds sites) selected
-        | return ← selected.table
+        | return (← selected.table, backup)
       selected := full
       continue
     if let .composed := stage then
-      let some ((decisions,index),left) := (closed ds).run selected.fuel | return ← selected.table
+      let some ((decisions,index),left) := (closed ds).run selected.fuel | return (← selected.table, backup)
       let decisions := decisions || sites.any (fun g => g.pattern.isNone && LFRelative.comparison g.ty)
       selected := {selected with fuel := left}
       -- Preserve the entire previously funded menu before adding
@@ -1326,7 +1349,7 @@ private def augment (frame : Nat) (ds : Array Entry) (queries : List Query)
       -- same site-local literal choices used by ordinary applications.
       for mixed in (if idx.natural && decisions then [false,true] else [false]) do
         if mixed && !wideTried && selected.table.isSome then
-          let some next := extend selected false | return ← selected.table
+          let some next := extend selected false | return (← selected.table, backup)
           selected := next
           wideTried := true
         for pairs in (if paired then [false,true] else [false]) do
@@ -1339,53 +1362,60 @@ private def augment (frame : Nat) (ds : Array Entry) (queries : List Query)
                 Applications.pay sites.length
                 pure (Array.replicate sites.length (.closed index compose : Applications.Supplies))
             let some full := moreCalls frame ds start count sites pins idx offers selected
-              | return ← selected.table
+              | return (← selected.table, backup)
             selected := full
       if idx.natural && decisions then
         -- Preserve every previously funded table before adding
         -- legal operands from strict guards on this head's inputs.
         if !wideTried && selected.table.isSome then
-          let some next := extend selected false | return ← selected.table
+          let some next := extend selected false | return (← selected.table, backup)
           selected := next
           wideTried := true
         let offers := numbers ds sites (entries.getD []) fun ns =>
           .closed {index with pairs := true, literals := some ns, ranges := some #[]} false
         let some full := moreCalls frame ds start count sites pins idx offers selected
-          | return ← selected.table
+          | return (← selected.table, backup)
         selected := full
       continue
     if !binding && !idx.natural then continue
     if entries.isNone then
-      let some (facts,left) := (Numerals.scan ds).run selected.fuel | return ← selected.table
+      let some (facts,left) := (Numerals.scan ds).run selected.fuel | return (← selected.table, backup)
       entries := some facts
       selected := {selected with fuel := left}
     let support := entries.getD []
     if let .calls := stage then
       let some full := moreCalls frame ds start count sites pins idx (numbers ds sites support) selected
-        | return ← selected.table
+        | return (← selected.table, backup)
       selected := full
     else if binding then
       let work := match stage with
         | .names => Numerals.collect ds start count sites pins selected.rows support
         | _ => Numerals.patterns ds start count sites selected.rows
-      let some next := grow frame selected work | return ← selected.table
+      let some next := grow frame selected work | return (← selected.table, backup)
       selected := next
-  if count = 0 then return ← selected.table
+  if count = 0 then return (← selected.table, backup)
+  if multi then
+    let work := addFixed ds start count checks sites pins selected.rows
+    let some next := grow frame selected work | return (← selected.table, backup)
+    backup := {first := backup.first <|> selected.table, fixed := next.table}
+    selected := next
   -- Preserve any earlier lambda expansions before adding literals.
   -- If an empty row still needs a number, place it first instead.
   let ready := selected.table.isSome
   for expand in [ready,!ready] do
     if expand && selected.table.isNone then continue
     if !expand && (!binding || queries.isEmpty) then continue
+    if multi && backup.first.isNone then backup := {backup with first := selected.table}
     let work := if expand then expansions ds start count sites selected.rows
       else Numerals.comparisons ds start count sites queries pins selected.rows
-    let some next := grow frame selected work | return ← selected.table
+    let some next := grow frame selected work | return (← selected.table, backup)
     selected := next
-  if !checks.isEmpty then
-    let work := addFixed ds start checks sites pins selected.rows
-    let some next := grow frame selected work | return ← selected.table
+  if !checks.isEmpty && !multi then
+    let work := addFixed ds start count checks sites pins selected.rows
+    let some next := grow frame selected work | return (← selected.table, backup)
     selected := next
-  if queries.isEmpty then return ← selected.table
+  if queries.isEmpty then return (← selected.table, backup)
+  if multi && backup.first.isNone then backup := {backup with first := selected.table}
   let transfer := binding && count > 1
   let extend := fun rows => Numerals.comparisons ds start count sites queries pins rows true
   -- Only a whole natural can rescue a missing natural row. Other
@@ -1393,18 +1423,19 @@ private def augment (frame : Nat) (ds : Array Entry) (queries : List Query)
   let needed := transfer && selected.table.isNone && (sites.zip selected.rows).any
     (fun (g,r) => g.binding && g.ty == .nat && r.isEmpty)
   if needed then
-    let some next := grow frame selected (extend selected.rows) | return ← selected.table
+    let some next := grow frame selected (extend selected.rows) | return (← selected.table, backup)
     selected := next
+  if multi && backup.first.isNone then backup := {backup with first := selected.table}
   let some (offers,left) := (sampledRows ds start count sites pins selected.rows).run selected.fuel
-    | return ← selected.table
+    | return (← selected.table, backup)
   let sampled := offers.bind fun (rows,more) =>
     more.bind (sampledLayout frame start) <|> sampledLayout frame start rows
   let prior := sampled <|> selected.table
-  if !transfer then return ← prior
+  if !transfer then return (← prior, backup)
   let current := (prior.map Layout.rows).getD selected.rows
   let work := Numerals.comparisons ds start count sites queries pins current (!needed)
   let some (some rows,fuel) := work.run left
-    | return ← prior
+    | return (← prior, backup)
   if let some previous := sampled then
     -- This widening appends only whole naturals. Reserve a fresh
     -- placement of every enabled observation against the new table.
@@ -1412,16 +1443,15 @@ private def augment (frame : Nat) (ds : Array Entry) (queries : List Query)
     let packed := if hasPorts rows then checkCost rows else 0
     let fee := previous.tier.observers.foldl (fun n d =>
       n + 2*(1 + observedCost * widths[d.row]?.getD 0)) packed
-    if fee > fuel then return previous
-    return ← sampledLayout frame start rows <|> some previous
-  let some (next,_) := install frame start selected (some rows) fuel | return ← prior
-  next.table
+    if fee > fuel then return (previous,backup)
+    return (← sampledLayout frame start rows <|> some previous,backup)
+  let some (next,_) := install frame start selected (some rows) fuel | return (← prior, backup)
+  return (← next.table, backup)
 
 def compile (s : Schedule) (frame : Nat) : Option (Problem s) := do
   let start := s.targets.head?.getD s.decls.length
   let count := s.targets.length
   guard (count + s.queries.length ≤ 4095)
-  guard (s.checks.isEmpty || count == 1)
   let ds := s.decls.toArray
   if order : s.targets = List.range' start count ∧ start + count ≤ s.decls.length then
     let ⟨left,formed⟩ ← (LFRelative.formation ds s.decls 0 LFRelative.allowance).attach
@@ -1441,11 +1471,17 @@ def compile (s : Schedule) (frame : Nat) : Option (Problem s) := do
     let grant := available / tests.length
     let ⟨left,validated⟩ ←
       (replay ds s.queries.toArray start count grant tests available).attach
-    -- Share the remaining allowance between menu expansion and
-    -- mandatory replay. Ordinary schedules keep the whole budget.
-    let reserve := if s.checks.isEmpty then 0 else left/2
-    let layout ← augment frame ds s.queries s.checks start count idx goals pins rs (left-reserve) previous <|> previous
-    let ⟨⟨⟨tier,rs,p,ok,active,sampled⟩,status⟩,tested⟩ ← enforce s start reserve layout
+    -- A multi-binding check reserves separate grants for widening
+    -- and replay of each possible layout. A public capacity failure
+    -- can keep the first complete menu, before any search or projection.
+    let multi := !s.checks.isEmpty && count > 1
+    let reserve := if s.checks.isEmpty then 0 else if multi then left/4 else left/2
+    let credit := if multi then left - 3*reserve else left - reserve
+    let (layout,backup) ← augment frame ds s.queries s.checks start count idx goals pins rs credit previous
+      <|> previous.map (·,{})
+    let check := enforce s frame start reserve
+    let ⟨⟨⟨tier,rs,p,ok,active,sampled⟩,status⟩,tested⟩ ←
+      check layout <|> backup.fixed.bind check <|> backup.first.bind check
     if h : rs.length = count + s.queries.length then
       if c : Numerals.fused s start rs ∧ pins.size ≤ count ∧ pinned pins rs then
         have ⟨registered,observed⟩ := (Numerals.fused_iff s start rs).mp c.1

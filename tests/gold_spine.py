@@ -1853,6 +1853,43 @@ qy : q y
     run(projection, "--prove-gold-spine", "plain", source, proof, reject=True)
     assert not proof.exists()
 
+    # A fixed comparison constrains both earlier fills. Moving it
+    # across the ticket preserves the witness but changes its scope.
+    prefix = ("mark : nat -> type\none : mark 1\ntwo : mark 2\n"
+              "%synth n : nat\n%synth m : nat\n")
+    ticket = "%synth ticket : mark n\n"
+    later = "%check decide : lt n m\n"
+    source.write_text(prefix + ticket + later)
+    term.write_text("n = 1\nm = 2\nticket = one\n")
+    graph = run(check, "--compile-proof", term, source)
+    term.unlink()
+    dag.write_bytes(graph)
+    public = run(lean, "--spine-plan", source)
+    plan.write_bytes(public)
+    issue(source, "plain")
+    dag.unlink()
+    verify(source, "plain", claim=b"each fixed %check")
+
+    source.write_text(prefix + later + ticket)
+    dag.write_bytes(graph)
+    run(check, "--verify-proof", dag, source)
+    run(lean, "--spine-values", dag, source)
+    assert run(lean, "--spine-plan", source) != public
+    run(projection, "--verify-gold-spine", "plain", source, proof, reject=True)
+
+    # The reversed comparison has its own independently checked
+    # solution. Neither the old proof nor the old graph works here.
+    source.write_text(prefix + ticket + later.replace("lt n m", "lt m n"))
+    term.write_bytes(run(lean, "--spine-proof", source))
+    alternative = run(check, "--compile-proof", term, source)
+    term.unlink()
+    assert alternative != graph
+    run(lean, "--spine-values", dag, source, reject=True)
+    run(projection, "--verify-gold-spine", "plain", source, proof, reject=True)
+    proof.unlink()
+    issue(source, "plain", reject=True)
+    assert not proof.exists()
+
 
 with tempfile.TemporaryDirectory() as public, tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)

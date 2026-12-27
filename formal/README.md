@@ -1225,7 +1225,7 @@ Rust's `--steps`. Exceeding it leaves the judgment open.
 
 A [sequence](LFRelativeSequence.lean) shares a single chronological
 namespace for declarations and synthesis goals. Without queries it
-requires at least one binding and ends in one. With queries it can
+requires a binding and ends in a binding or a fixed check. With queries it can
 have any number of bindings, including zero. Count all declarations,
 bindings and queries toward the 4,097-entry limit. The [reader](LFRelativeRoots.lean)
 checks every `bind` against its own original addresses. The same term
@@ -1344,7 +1344,7 @@ to the bindings.
 
 The bindings must occupy consecutive declaration slots. A query takes
 no declaration slot, so it can appear between bindings. Without queries,
-the file ends with the binding block or a fixed check after one binding.
+the file ends in a binding or a fixed check. Checks may also separate bindings.
 With queries, the file may have no bindings at all, or it may have
 opaque declarations before and after the binding block.
 
@@ -1579,7 +1579,7 @@ comparison still fit the propagated bounds. A caller can use
 named hypotheses to discharge comparisons outside those bounds
 because previous choices and their original ordinals remain available.
 
-A [fixed source check](LFSequenceFixed.lean) after one binding can
+A [fixed source check](LFSequenceFixed.lean) can
 propose the least natural satisfying a direct `lt` decision, or the
 exact index from the named proof of a unary family application.
 [`Problem.prior_num`](LFSequenceLiteralSource.lean) distinguishes this
@@ -1587,19 +1587,22 @@ source from an earlier fact or a public query bound. For the latter,
 [`Target.literal_source`](LFSequenceLiteralOpening.lean) recovers the
 comparison at its original query position in the opened goals.
 
-Fixed checks have no graph roots. The planner splits its remaining
-work between expansion and replay. Each first-row candidate gets a
-share of the replay budget. [`Fixed.mask_at`](LFSequenceFixedSound.lean)
-ties its original ordinal to replay under the exact declaration prefix.
-Only a concrete numeric mismatch counts as false. Unresolved
-positions keep their ordinals and contribute no accepted records.
-[`Fixed.preserved`](LFSequenceFixedSound.lean) shows that a complete
-replay keeps the original mask. If any check is unresolved and no
-position passed, publication stops with an incomplete result. Otherwise
-a single observation enforces the mask. Even an exhaustive search of
-that partial table can establish absence only within it.
+Fixed checks add no graph roots. The builder uses the binding prefix
+visible to the last check. Later bindings and query rows add no digits.
+It bounds the product of the row widths at 4,095 before replay and
+reserves work for each tuple. [`Fixed.mask_at`](LFSequenceFixedSound.lean)
+links each rank to replay at the original declaration stops.
 [`Problem.cleared`](LFSequenceRowsSound.lean) proves formation, typing
-and closed usage for every mandatory operation on the selected term.
+and closed usage with exactly the bodies in scope at each check.
+
+The [joint selector](ChoiceJoint.lean) checks whether the accepted
+tuples factor into independent row tests. Otherwise one auxiliary
+row retains the rank of the full tuple. In both cases the
+[exactness proof](ChoiceJointSound.lean) preserves every original
+ordinal. If an optional widening exceeds capacity the builder can
+use a smaller funded table. Unresolved tuples never count as
+checked failures. When none pass and one remains unresolved,
+publication stops with an incomplete result.
 
 For a literal in an application, [`Target.operand_source`](LFSequenceLiteralOpening.lean)
 also allows the goal written at that very site. Thus
@@ -1653,8 +1656,16 @@ shows how the wider table preserves a direct graph, even if inserted
 choices move its ordinals. For a resolved table, [`Target.restricted_port_graph`](LFSequencePlanSound.lean)
 also preserves a graph selected from a filtered set of candidates.
 The containing table may reindex its branch, but every operand keeps
-its exact position within that branch. Regenerate records and proofs
-if the public plan changes.
+its exact position within that branch.
+
+[`Target.guarded_graph`](LFSequencePlanSound.lean) also handles comparisons,
+function observations and fixed source checks. For the joint check mask,
+`Tier.Wide` recovers the selected occurrences in the original rows. The
+lookup uses the original widths through the last binding visible to any
+check. Later choices do not enter that index.
+Filtering never reallocates checking fuel. For a single binding,
+`Tier.wide_single` proves agreement with the flag at its original position.
+Regenerate records and proofs if the public plan changes.
 
 [`Target.answers`](LFSequencePlanSound.lean) recovers the selected
 goals and proof terms in order from any accepted record.

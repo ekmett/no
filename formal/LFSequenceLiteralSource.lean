@@ -402,7 +402,7 @@ def DerivedBound (s : Schedule) (start i n : Nat) :=
   Path s.decls.toArray start s.targets.length s.queries (start+i) n
 
 def Offered (s : Schedule) (start i n : Nat) :=
-  (∃ j, QueryBound s start i n j) ∨ (i = 0 ∧ Fixed.Proposed s start n) ∨
+  (∃ j, QueryBound s start i n j) ∨ (s.targets[i]? = some (start+i) ∧ Fixed.Proposed s (start+i) n) ∨
     DerivedBound s start i n
 
 private theorem derived {start : Nat}
@@ -507,8 +507,7 @@ private theorem Problem.checked_literal (p : Problem s)
         rw [Bool.or_eq_true,Bool.or_eq_true] at guardHit
         rcases guardHit with (old | suggested) | linked
         · contradiction
-        · have ⟨zero,mem⟩ := Bool.and_eq_true_iff.mp suggested
-          exact .inl ⟨eq_of_beq zero, Fixed.offered (List.contains_iff_mem.mp mem)⟩
+        · exact .inl ⟨here,Fixed.offered (List.contains_iff_mem.mp suggested)⟩
         · exact .inr (Numerals.derived here ⟨d,slot,ty⟩ linked direct)
       exact ⟨⟨small,.inr (.inl ⟨actual,offer⟩)⟩,fun _ => ⟨bound,.inr offer⟩⟩
     rename_i app

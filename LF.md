@@ -3193,10 +3193,10 @@ projects both working setups onto a single public plan.
 
 For source-only proofs, the [sequence planner](formal/LFSequenceRows.lean)
 requires the `%synth` bindings to occupy consecutive declaration slots.
-Queries can appear between them. A file without queries normally
-ends with the bindings. The planner also accepts fixed checks after
-one binding. A file with queries can omit bindings entirely or
-include opaque declarations after the binding block. See the
+Queries and fixed checks can appear between them. A file without
+queries ends in a binding or a fixed check. A file with queries
+can omit bindings or include opaque declarations after the binding
+block. See the
 [ground example](proof/lean/README.md#terminal-ground-queries) and
 [open query patterns](proof/lean/README.md#open-query-patterns).
 
@@ -3254,9 +3254,26 @@ the least value above 36. The second takes the exact index from the
 type of `later`. The public plans differ. Each checks the written
 proof at its own source position. Moving `later` past its use fails.
 
-The planner supports these checks after one binding. A fixed check
-adds no query answer. For each strict comparison with a literal it
-can propose the least satisfying natural below `2^256`. Existing
+A check can constrain an earlier choice through intervening bindings.
+Here the ticket records which index was chosen for `n`.
+
+```no
+mark : nat -> type
+one : mark 1
+two : mark 2
+%synth n : nat
+%synth ticket : mark n
+%synth m : nat
+%check decide : lt n m
+```
+
+The planner selects `n = 1`, `ticket = one`, `m = 2`. The check
+adds no query answer. A check between bindings can use only the
+preceding declarations and chosen terms. The planner bounds the
+product of choices visible to the last check before replaying them.
+
+For a direct strict comparison against a literal, the planner can
+propose the least satisfying natural below `2^256`. Existing
 candidates remain available for checking. A valid graph may still
 lie outside the finite proposal list. If the checker runs out of work or
 cannot resolve a candidate, the plan can still keep the candidates

@@ -777,6 +777,37 @@ with tempfile.TemporaryDirectory() as tmp:
     run(lean, "--spine-values", dag, source, reject=True)
     readback(relative=True)
 
+    # A later check can force an earlier index through an intervening
+    # proof. The two witnesses at that index retain distinct records.
+    marks = ("mark : nat -> type\none : mark 1\ntwo : mark 2\nagain : mark 1\n"
+             "%synth n : nat\n%synth ticket : mark n\n%synth m : nat\n")
+    plan_for(marks + "%check decide : lt n m\n")
+    choices = [selected_graph(f"n = 1\nticket = {name}\nm = 2\n") for name in ("one", "again")]
+    for graph, row in choices:
+        readback(row, relative=True, expected_graph=graph)
+    check_openings(choices)
+    readback(relative=True)
+    plan_for(marks + "%check decide : lt m n\n")
+    run(lean, "--spine-values", dag, source, reject=True)
+
+    # Each assertion sees exactly the preceding declarations. The
+    # second one can use ticket, and only the final query adds a root.
+    plan_for("mark : nat -> type\ntwo : mark 2\n" + natural +
+             "%check decide : lt 1 n\n%synth ticket : mark n\n"
+             "%check ticket : mark 2\n%query lt n 3\n")
+    graph, row = selected_graph("n = 2\nticket = two\n%check decide : lt n 3\n")
+    readback(row, relative=True, expected_graph=graph)
+    readback(relative=True, expected_graph=graph)
+
+    # A broad optional query window must not displace the value
+    # proposed by the fixed check on the second binding.
+    plan_for("a : type\n" + "".join(f"x{i} : a\n" for i in range(48)) +
+             "p : nat -> type\nzero : p 0\n%synth item : a\n" + lower +
+             "%query lt n 128\n")
+    graph, row = selected_graph("item = x47\nn = 37\n%check decide : lt n 128\n")
+    readback(row, relative=True, expected_graph=graph)
+    readback(relative=True)
+
     # Width is measured before any enumeration. The original inventory
     # survives an enormous interval, and a narrow high interval works.
     large = 2**256 - 1

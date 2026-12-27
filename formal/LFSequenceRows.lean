@@ -10,6 +10,7 @@ import LFSequenceBounds
 import LFSequenceWindow
 import LFSequencePropagation
 import LFSequenceFixed
+import ChoiceJoint
 import ChoiceResolvedLower
 import ChoiceResolvedPair
 import RawDistinct
@@ -400,16 +401,16 @@ inductive Tier where
   | observed (checks : List Demand) (frame : Nat) (slots : List ChoiceRelation.Port.Slot)
       (ds : List ChoiceRelation.Observe.Demand)
 
-  | checked (prior : Tier) (mask : List Bool)
+  | joint (prior : Tier) (sizes : List Nat) (mask : List Bool)
 
 def Tier.observers : Tier → List ChoiceRelation.Observe.Demand
   | .observed _ _ _ ds => ds
-  | .checked prior _ => prior.observers
+  | .joint prior _ _ => prior.observers
   | _ => []
 
 def Tier.checks : Tier → List Demand
   | .guarded cs _ _ | .observed cs _ _ _ => cs
-  | .checked prior _ => prior.checks
+  | .joint prior _ _ => prior.checks
   | _ => []
 
 def Tier.lower : Tier → Nat → List ChoiceRelation.Resolved.Data →
@@ -425,9 +426,9 @@ def Tier.lower : Tier → Nat → List ChoiceRelation.Resolved.Data →
     guard (Tier.fits frame slots q)
     return q
 
-  | .checked prior mask => fun base data => do
-    guard (!data.isEmpty)
-    Fixed.attach (← prior.lower base data) mask
+  | .joint prior sizes mask => fun base data => do
+    guard (sizes.length ≤ data.length)
+    ChoiceRelation.Joint.lower (← prior.lower base data) sizes mask
 
 def directRows (rs : List Row) : List Row := rs.map (List.filter Candidate.direct)
 
@@ -528,7 +529,7 @@ def Verified (s : Schedule) (start : Nat) (rows : List Row) : Bool :=
       (!whole || decide (i < s.targets.length)) &&
         everyLiteral (available seen stop (if whole then [] else goal)
           (if whole then fun n => admitted (windows s.queries) (start+i) n ||
-             (i == 0 && (Fixed.offers ds start s.checks).contains n) ||
+             (Fixed.offers ds s.checks).contains (start+i,n) ||
              admitted (propagate ds start s.targets.length s.queries) (start+i) n
            else guarded ds stop (Eta.core c.term))) c.term
 
@@ -568,7 +569,7 @@ def fused (s : Schedule) (start : Nat) (rows : List Row) : Bool :=
   let seen := Thunk.mk fun _ => index (facts ds)
   let bounds := Thunk.mk fun _ => windows s.queries
   let paths := Thunk.mk fun _ => propagate ds start count s.queries
-  let fixed := Thunk.mk fun _ => Std.HashSet.ofList (Fixed.offers ds start s.checks)
+  let fixed := Thunk.mk fun _ => Std.HashSet.ofList (Fixed.offers ds s.checks)
   rows.zipIdx.all fun (row,i) =>
     match siteAt ds qs start count i with
     | none => false
@@ -582,7 +583,7 @@ def fused (s : Schedule) (start : Nat) (rows : List Row) : Bool :=
           localCheck ds start count g c && (!whole || decide (i < count)) &&
             checked {g with ty := c.actual} ds start count c (accepts seen stop goal whole
               (if whole then fun n => admitted bounds.get (start+i) n ||
-                  (i == 0 && fixed.get.contains n) || admitted paths.get (start+i) n
+                  fixed.get.contains (start+i,n) || admitted paths.get (start+i) n
                else guarded ds stop (Eta.core c.term)))
 
 private theorem no_literals {t : Raw} (plain : everyLiteral (fun _ => false) t)
@@ -631,8 +632,8 @@ theorem fused_iff (s : Schedule) (start : Nat) (rows : List Row) :
     apply forall_congr'
     intro chosen
     have rowMem : row ∈ rows := List.mem_of_getElem? (List.mem_zipIdx_iff_getElem?.mp member)
-    have fixed_eq (n : Nat) : (Std.HashSet.ofList (Fixed.offers s.decls.toArray start s.checks)).contains n =
-        (Fixed.offers s.decls.toArray start s.checks).contains n := by
+    have fixed_eq (n : Nat × Nat) : (Std.HashSet.ofList (Fixed.offers s.decls.toArray s.checks)).contains n =
+        (Fixed.offers s.decls.toArray s.checks).contains n := by
       simp
     simp only [Thunk.get,fixed_eq]
     rw [lazy_eq rowMem chosen]
@@ -642,12 +643,16 @@ theorem fused_iff (s : Schedule) (start : Nat) (rows : List Row) :
 
 end Numerals
 
+def Fixed.columns (rows : List Row) (k : Nat) : Fixed.Columns :=
+  (rows.take k).map (fun row => (row.map Candidate.term).toArray)
+
 def Tested (s : Schedule) (start : Nat) (rows : List Row) (tier : Tier)
     (status : Fixed.Coverage) : Prop :=
-  (s.checks = [] ∧ status = .full) ∨ s.targets = [start] ∧ ∃ prior fuel, ∃ first : Row, ∃ rest,
-    let results := Fixed.audit s start fuel (first.map Candidate.term)
-    rows = first::rest ∧ tier = .checked prior results.bits ∧
-      status = results.coverage
+  (s.checks = [] ∧ status = .full) ∨ ∃ prior fuel,
+    let k := Fixed.span s start
+    let sizes := (rows.take k).map List.length
+    let results := Fixed.audit s start fuel (Fixed.columns rows k) sizes
+    tier = .joint prior sizes results.bits ∧ status = results.coverage
 
 structure Problem (s : Schedule) where
   start : Nat

@@ -440,7 +440,7 @@ query. It leaves open whether `py` or `alt` supplies the first proof.
 Query proofs introduce no new names. The sequence route requires
 typed queries and excludes `%query all`.
 
-With one binding, the same commands can prove that one assignment
+The same commands can prove that one assignment
 satisfies all [fixed source checks](../../LF.md#checking-a-proof-relative-to-declarations).
 Each written proof must work at its original position. For example,
 `%check later : mark n` can use an earlier assumption `later : mark 37`.

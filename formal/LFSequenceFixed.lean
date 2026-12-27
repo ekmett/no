@@ -47,28 +47,49 @@ def Test.first : Test → Option Nat
   | .below hi => if 0 < hi then some 0 else none
   | .equal h => some h
 
-def offers (ds : Array Entry) (slot : Nat) (checks : List Check) :=
-  checks.filterMap fun c => (test ds slot c).bind Test.first
+-- Locate a possible operand before consulting its checked declaration.
+-- The spelling, primitive and type still have to pass test.
+def address (c : Check) : Option Nat :=
+  match c.goal with
+  | .app (.app .lt (.atom (i+3))) (.num _) | .app _ (.atom (i+3)) => some i
+  | _ => none
+
+def offers (ds : Array Entry) (checks : List Check) :=
+  checks.filterMap fun c => do
+    let i ← address c
+    return (i,← (← test ds i c).first)
 
 def Test.holds (n : Nat) : Test → Bool
   | .above lo => decide (lo < n)
   | .below hi => decide (n < hi)
   | .equal h => decide (n = h)
 
-def refuted (ds : Array Entry) (slot : Nat) (c : Check) : Raw → Bool
-  | .num n => decide (n < 2^256) && (test ds slot c).any fun t => !t.holds n
-  | _ => false
+def refuted (ds : Array Entry) (start : Nat) (c : Check) (terms : List Raw) : Bool :=
+  match address c with
+  | some slot =>
+    decide (start ≤ slot ∧ slot < c.stop) &&
+      match terms[slot-start]? with
+      | some (.num n) => decide (n < 2^256) && (test ds slot c).any fun t => !t.holds n
+      | _ => false
+  | none => false
 
--- Do not classify an unsupported check or a spent allowance as a
--- false condition. Only a concrete numeric mismatch can return false.
-def run (ds : Array Entry) (start : Nat) (term : Raw) :
+def visible (start count : Nat) (c : Check) := min count (c.stop-start)
+
+-- Only the prefix seen by at least one check participates in replay.
+def span (s : Schedule) (start : Nat) :=
+  s.checks.foldr (fun c k => max (visible start s.targets.length c) k) 0
+
+-- Keep the exact source order. An unsupported proof or exhausted
+-- grant remains unknown, independently of any other assignment.
+def run (ds : Array Entry) (start count : Nat) (terms : List Raw) :
     List Check → Nat → Option Bool
   | [],_ => some true
   | c::cs,fuel => do
     guard (start < c.stop ∧ c.stop ≤ ds.size ∧ c.stop+2 ≤ fuel)
-    if refuted ds start c term then return false
-    let left ← (fixedAt ds (history start [term] 1 c.stop) c (fuel-(c.stop+2))).toOption
-    run ds start term cs left
+    if refuted ds start c terms then return false
+    let past := history start terms (visible start count c) c.stop
+    let left ← (fixedAt ds past c (fuel-(c.stop+2))).toOption
+    run ds start count terms cs left
 
 -- Keep unknown outcomes distinct from checked mismatches. Every
 -- ordinal receives the same share it had before any exclusions.
@@ -92,12 +113,26 @@ def Report.push (outcome : Option Bool) (r : Report) : Report :=
 def Report.coverage (r : Report) :=
   if r.unknown then (if r.live then Coverage.incomplete else .stalled) else .full
 
-def inspect (s : Schedule) (start grant : Nat) (terms : List Raw) : Report :=
-  let ds := s.decls.toArray
-  terms.foldr (fun t => Report.push (run ds start t s.checks grant)) {}
+abbrev Columns := List (Array Raw)
 
-def audit (s : Schedule) (start fuel : Nat) (terms : List Raw) :=
-  inspect s start (fuel / terms.length) terms
+def read : Columns → List Nat → Option (List Raw)
+  | [],[] => some []
+  | xs::more,j::js => do return (← xs[j]?) :: (← read more js)
+  | _,_ => none
+
+def inspect (attempt : Nat → Option Bool) (indices : List Nat) : Report :=
+  indices.foldr (fun i => Report.push (attempt i)) {}
+
+def attempt (s : Schedule) (start fuel : Nat) (cols : Columns) (sizes : List Nat) :=
+  let ds := s.decls.toArray
+  let grant := fuel / ChoiceTape.count sizes
+  let count := s.targets.length
+  fun rank => do
+    let terms ← read cols (ChoiceTape.unpack sizes rank)
+    run ds start count terms s.checks grant
+
+def audit (s : Schedule) (start fuel : Nat) (cols : Columns) (sizes : List Nat) :=
+  inspect (attempt s start fuel cols sizes) (List.range (ChoiceTape.count sizes))
 
 def Accepted (mask : List Bool) (js : List Nat) :=
   ∃ j, js[0]? = some j ∧ mask[j]? = some true

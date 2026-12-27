@@ -273,7 +273,7 @@ theorem Problem.draw_answers (p : Problem s)
     rw [installed]
     exact old.trailing j d later slot
   · intro c mem
-    rw [installed]
+    rw [sameHistory p drawn opened (i:=Fixed.visible p.start s.targets.length c) (Nat.min_le_left ..)]
     exact old.fixed c mem
   · intro i q before
     have within := (List.getElem?_eq_some_iff.mp before).choose

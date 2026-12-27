@@ -10,12 +10,12 @@ open Explicit (Raw)
 open ChoiceRelation (Valid Observation Endpoint)
 open ChoiceRelation.Partial (Reduction)
 
-variable {s : Schedule} {t : Raw} {terms : List Raw} {ds : Array Entry}
+variable {s : Schedule} {count : Nat} {terms : List Raw} {ds : Array Entry}
   {checks : List Check} {start fuel j : Nat} {bs : List Bool} {p q : Reduction}
 
-theorem run_ok (hit : run ds start t checks fuel = some true) :
+theorem run_ok (hit : run ds start count terms checks fuel = some true) :
     ∀ c ∈ checks, start < c.stop ∧ c.stop ≤ ds.size ∧
-      FixedAt ds (history start [t] 1 c.stop) c := by
+      FixedAt ds (history start terms (visible start count c) c.stop) c := by
   induction checks generalizing fuel with
   | nil => simp
   | cons c cs ih =>
@@ -26,7 +26,7 @@ theorem run_ok (hit : run ds start t checks fuel = some true) :
     simp [Option.bind_eq_some_iff] at hit
     obtain ⟨left,typed,rest⟩ := hit
     rw [List.forall_mem_cons]
-    have accepted : LFRelative.Sequence.fixedAt ds (history start [t] 1 c.stop) c
+    have accepted : LFRelative.Sequence.fixedAt ds (history start terms (visible start count c) c.stop) c
         (fuel-(c.stop+2)) = .ok left := by
       generalize LFRelative.Sequence.fixedAt .. = r at typed ⊢
       cases r <;> cases typed; rfl
@@ -34,9 +34,8 @@ theorem run_ok (hit : run ds start t checks fuel = some true) :
 
 -- One original ordinal per report bit. Unknown never counts as a
 -- checked failure and never receives a bit that can verify a proof.
-private theorem inspect_eq (s : Schedule) (start grant : Nat) (terms : List Raw) :
-    let r := inspect s start grant terms
-    let result := fun t => run s.decls.toArray start t s.checks grant
+private theorem inspect_eq (result : Nat → Option Bool) (terms : List Nat) :
+    let r := inspect result terms
     r.bits = terms.map (fun t => result t == some true) ∧
     (r.unknown ↔ ∃ t ∈ terms, result t = none) ∧
     (r.live ↔ ∃ t ∈ terms, result t = some true) := by
@@ -45,36 +44,57 @@ private theorem inspect_eq (s : Schedule) (start grant : Nat) (terms : List Raw)
   | cons t ts ih =>
     dsimp only [inspect] at ih ⊢
     obtain ⟨a,b,c⟩ := ih
-    cases h : run s.decls.toArray start t s.checks grant with
+    cases h : result t with
     | none => simp [List.foldr_cons,h,Report.push,a,c]
     | some x => cases x <;> simp [List.foldr_cons,h,Report.push,a,b,c]
 
-theorem mask_at (chosen : terms[j]? = some t) :
-    (audit s start fuel terms).bits[j]? =
-      some (run s.decls.toArray start t s.checks (fuel / terms.length) == some true) := by
-  rw [audit,(inspect_eq ..).1,List.getElem?_map,chosen]
-  rfl
+variable {sizes digits : List Nat} {cols : Columns}
 
-theorem mask_ok (used : (audit s start fuel terms).bits[j]? = some true)
-    (chosen : terms[j]? = some t) :
+theorem mask_at (bounded : ChoiceTape.Within sizes digits) (sel : read cols digits = some terms) :
+    (audit s start fuel cols sizes).bits[ChoiceTape.pack sizes digits]? =
+      some (run s.decls.toArray start s.targets.length terms s.checks
+        (fuel / ChoiceTape.count sizes) == some true) := by
+  obtain ⟨lt,eq⟩ := ChoiceTape.unpack_pack bounded
+  rw [audit,(inspect_eq ..).1,List.getElem?_map,List.getElem?_range lt]
+  simp [attempt,eq,sel]
+
+theorem mask_ok (used : (audit s start fuel cols sizes).bits[ChoiceTape.pack sizes digits]? = some true)
+    (bounded : ChoiceTape.Within sizes digits) (sel : read cols digits = some terms) :
     ∀ c ∈ s.checks, start < c.stop ∧ c.stop ≤ s.decls.length ∧
-      FixedAt s.decls.toArray (history start [t] 1 c.stop) c := by
-  rw [mask_at chosen,Option.some.injEq,beq_iff_eq] at used
+      FixedAt s.decls.toArray (history start terms (visible start s.targets.length c) c.stop) c := by
+  rw [mask_at bounded sel,Option.some.injEq,beq_iff_eq] at used
   simpa using run_ok used
 
+theorem visible_le {c : Check} (mem : c ∈ s.checks) :
+    visible start s.targets.length c ≤ span s start := by
+  unfold span
+  generalize s.checks = cs at *
+  induction cs with
+  | nil => contradiction
+  | cons a cs ih =>
+    rw [List.foldr_cons]
+    rcases List.mem_cons.mp mem with rfl|h
+    · exact Nat.le_max_left ..
+    exact Nat.le_trans (ih h) (Nat.le_max_right ..)
+
+theorem span_le : span s start ≤ s.targets.length := by
+  unfold span
+  generalize s.checks = cs
+  induction cs <;> simp_all [visible] <;> omega
+
 theorem stalled_iff :
-    (audit s start fuel terms).coverage = .stalled ↔
-    (∃ t ∈ terms, run s.decls.toArray start t s.checks (fuel / terms.length) = none) ∧
-      ¬∃ t ∈ terms, run s.decls.toArray start t s.checks (fuel / terms.length) = some true := by
-  rw [audit, ←(inspect_eq ..).2.1, ←(inspect_eq ..).2.2]
-  simp [Report.coverage]
+    (audit s start fuel cols sizes).coverage = .stalled ↔
+    (∃ i < ChoiceTape.count sizes, attempt s start fuel cols sizes i = none) ∧
+      ¬∃ i < ChoiceTape.count sizes, attempt s start fuel cols sizes i = some true := by
+  unfold audit Report.coverage
+  simp only [(inspect_eq ..).2.1,(inspect_eq ..).2.2,List.mem_range]
   split <;> simp_all
 
 theorem full_iff :
-    (audit s start fuel terms).coverage = .full ↔
-    ¬∃ t ∈ terms, run s.decls.toArray start t s.checks (fuel / terms.length) = none := by
-  rw [audit, ←(inspect_eq ..).2.1]
-  unfold Report.coverage
+    (audit s start fuel cols sizes).coverage = .full ↔
+    ¬∃ i < ChoiceTape.count sizes, attempt s start fuel cols sizes i = none := by
+  unfold audit Report.coverage
+  simp only [(inspect_eq ..).2.1,List.mem_range]
   split <;> simp_all
   split <;> simp_all
 
@@ -136,39 +156,40 @@ theorem test_ok {c : Check} {u : Test} (hit : test ds start c = some u) :
 def Proposed (s : Schedule) (start n : Nat) :=
   ∃ c ∈ s.checks, ∃ u, Written s.decls.toArray start c u ∧ u.first = some n
 
-theorem offered {n : Nat} (mem : n ∈ offers s.decls.toArray start s.checks) :
+theorem offered {n : Nat} (mem : (start,n) ∈ offers s.decls.toArray s.checks) :
     Proposed s start n := by
   obtain ⟨c,member,hit⟩ := List.mem_filterMap.mp mem
-  obtain ⟨u,h,eq⟩ := Option.bind_eq_some_iff.mp hit
-  exact ⟨c,member,u,test_ok h,eq⟩
+  simp [Option.bind_eq_some_iff] at hit
+  obtain ⟨_,_,u,h,_,_,rfl,rfl⟩ := hit
+  exact ⟨c,member,u,test_ok h,by assumption⟩
 
--- A false bit has a concrete failed numeric test. Running out of fuel
--- or failing LF replay cannot by itself produce such a bit.
-theorem run_false (hit : run ds start t checks fuel = some false) :
-    ∃ n, t = .num n ∧ n < 2^256 ∧
-      ∃ c ∈ checks, ∃ u, Written ds start c u ∧ u.holds n = false := by
+-- Only a concrete mismatch can set a negative flag.
+theorem run_false (hit : run ds start count terms checks fuel = some false) :
+    ∃ c ∈ checks, ∃ slot n u, start ≤ slot ∧ terms[slot-start]? = some (.num n) ∧
+      n < 2^256 ∧ Written ds slot c u ∧ u.holds n = false := by
   induction checks generalizing fuel with
   | nil => simp [run] at hit
   | cons c cs ih =>
     simp [run,guard,Option.bind_eq_some_iff] at hit
     obtain ⟨_,hit⟩ := hit
-    by_cases testFailed : refuted ds start c t = true
-    ·
-      unfold refuted at testFailed
+    by_cases testFailed : refuted ds start c terms = true
+    · unfold refuted at testFailed
       split at testFailed <;> try contradiction
-      simp [Option.any_eq_true] at testFailed
-      obtain ⟨small,u,checked,failed⟩ := testFailed
-      exact ⟨_,rfl,small,c,List.mem_cons_self,u,test_ok checked,failed⟩
-    specialize hit (Bool.eq_false_iff.mpr testFailed)
-    obtain ⟨_,_,more⟩ := hit
-    obtain ⟨n,term,small,a,mem,known⟩ := ih more
-    exact ⟨n,term,small,a,List.mem_cons_of_mem _ mem,known⟩
+      obtain ⟨before,no⟩ := Bool.and_eq_true_iff.mp testFailed
+      split at no <;> try contradiction
+      simp [Option.any_eq_true] at no
+      obtain ⟨small,u,checked,failed⟩ := no
+      exact ⟨c,List.mem_cons_self,_,_,u,(of_decide_eq_true before).1,by assumption,
+        small,test_ok checked,failed⟩
+    obtain ⟨_,_,more⟩ := hit (Bool.eq_false_iff.mpr testFailed)
+    obtain ⟨a,mem,known⟩ := ih more
+    exact ⟨a,List.mem_cons_of_mem _ mem,known⟩
 
 -- Every previously complete replay keeps its mask and hence all
 -- accepted positions. In particular the checking grant is unchanged.
-private theorem inspect_kept {grant : Nat}
-    (complete : terms.mapM (fun t => run s.decls.toArray start t s.checks grant) = some bs) :
-    let r := inspect s start grant terms
+private theorem inspect_kept {terms : List Nat} {f : Nat → Option Bool}
+    (complete : terms.mapM f = some bs) :
+    let r := inspect f terms
     r.bits = bs ∧ r.unknown = false := by
   induction terms generalizing bs with
   | nil => simp [inspect] at complete ⊢; exact complete
@@ -181,9 +202,9 @@ private theorem inspect_kept {grant : Nat}
       simp [same,known]
 
 theorem preserved
-    (complete : terms.mapM (fun t => run s.decls.toArray start t s.checks (fuel / terms.length))
+    (complete : (List.range (ChoiceTape.count sizes)).mapM (attempt s start fuel cols sizes)
       = some bs) :
-    (audit s start fuel terms).bits = bs ∧ (audit s start fuel terms).coverage = .full := by
+    (audit s start fuel cols sizes).bits = bs ∧ (audit s start fuel cols sizes).coverage = .full := by
   have ⟨same,known⟩ := inspect_kept complete
   exact ⟨same,by simp [audit,Report.coverage,known]⟩
 

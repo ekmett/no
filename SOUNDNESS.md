@@ -1408,12 +1408,11 @@ check at that goal. Query proofs add no definitions. Every term starts
 and ends with empty linear resources. The verdict leaves the chosen
 instances and proofs open.
 
-For fixed checks the sequence planner currently requires one binding.
 [`Sequence.accepted_fixed`](formal/GoldSequenceSound.lean) applies the
 same observer bound to acceptance without a single choice of terms
 supporting all those checks together. At each check, the stated proof
-must establish its stated goal using the chosen binding and only
-declarations already in scope. The proof can name an earlier assumption,
+must establish its stated goal with only the declarations and chosen
+bodies already in scope. The proof can name an earlier assumption,
 so this claim remains relative to the declared globals. The bound
 concerns existence and provides no extraction of the chosen terms
 from a received packet.

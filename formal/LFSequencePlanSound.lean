@@ -270,17 +270,27 @@ private abbrev Located (keep : Candidate → Bool) (rows : List Row) (js ks : Li
       ∃ j, js[i]? = some j ∧ (r.filter keep)[j]? = some c ∧
         (r.zipIdx.filter (keep ∘ Prod.fst))[j]? = some (c,k)
 
+-- Recover every ordinal in the table used for the fixed checks.
+-- Keep the positions of repeated candidates distinct even when their
+-- terms, or the results of running them, are equal.
+def Fixed.original (keep : Candidate → Bool) : List Row → List Nat → Option (List Nat)
+  | [],[] => some []
+  | row::rows,j::js => do
+      let (_,k) ← (row.zipIdx.filter (keep ∘ Prod.fst))[j]?
+      return k::(← original keep rows js)
+  | _,_ => none
+
 -- Adding alternatives can move a digit. Locate the original
 -- occurrence in its containing row and keep the entire candidate,
 -- including all requirements on earlier occurrences.
 private theorem lift_digits (keep : Candidate → Bool) (hit : choose (rows.map (List.filter keep)) js = some ts) :
     ∃ ks, choose rows ks = some ts ∧ goals rows ks = goals (rows.map (List.filter keep)) js ∧
       ChoiceTape.Within (rows.map List.length) ks ∧
-      Located keep rows js ks := by
+      Located keep rows js ks ∧ Fixed.original keep rows js = some ks := by
   induction rows generalizing js ts with
   | nil =>
     cases js <;> cases hit
-    exact ⟨[],rfl,rfl,.nil,by simp [Located]⟩
+    exact ⟨[],rfl,rfl,.nil,by simp [Located],rfl⟩
   | cons r rs ih =>
     cases js with
     | nil => contradiction
@@ -288,15 +298,16 @@ private theorem lift_digits (keep : Candidate → Bool) (hit : choose (rows.map 
       rw [List.map_cons,choose] at hit
       simp [Option.bind_eq_some_iff] at hit
       obtain ⟨c,read,rest,next,rfl⟩ := hit
-      obtain ⟨ks,chooseTail,goalTail,small,located⟩ := ih next
+      obtain ⟨ks,chooseTail,goalTail,small,located,digits⟩ := ih next
       obtain ⟨k,pos,original⟩ := recover read
       refine ⟨k::ks,by simp [choose,pos,chooseTail],?_,
-        .cons (List.getElem?_eq_some_iff.mp pos).choose small,?_⟩
+        .cons (List.getElem?_eq_some_iff.mp pos).choose small,?_,?_⟩
       · simp [goals,pos,read,goalTail]
-      rintro (_|i) row l d slot digit sel
-      · cases slot; cases digit; cases Option.some.inj (pos.symm.trans sel)
-        exact ⟨j,rfl,read,original⟩
-      exact located i row l d slot digit sel
+      · rintro (_|i) row l d slot digit sel
+        · cases slot; cases digit; cases Option.some.inj (pos.symm.trans sel)
+          exact ⟨j,rfl,read,original⟩
+        exact located i row l d slot digit sel
+      · simp [Fixed.original,original,digits]
 
 private theorem guards_follow (keep : Candidate → Bool) {ks keys}
     (located : Located keep rows js ks)
@@ -345,26 +356,34 @@ def Fixed.restrict (rows : List Row) (keep : Candidate → Bool) (mask : List Bo
   ((rows[0]?.getD []).zipIdx.filter (keep ∘ Prod.fst)).map fun p =>
     decide (flags[p.2]? = some true)
 
-private theorem fixed_follow (keep : Candidate → Bool) {ks mask}
-    (chosen : choose rows ks = some ts)
-    (located : Located keep rows js ks)
-    (met : Fixed.Accepted (Fixed.restrict rows keep mask) js) :
-    Fixed.Accepted mask ks := by
-  obtain ⟨j,digit,pass⟩ := met
-  cases slot : rows[0]? with
-  | none => simp [Fixed.restrict,slot] at pass
-  | some row =>
-    obtain ⟨k,c,atRow,read,_⟩ := pick chosen slot
-    obtain ⟨_,old,_,position⟩ := located 0 row k c slot atRow read
-    cases Option.some.inj (digit.symm.trans old)
-    exact ⟨k,atRow,by simpa [Fixed.restrict,slot,position] using pass⟩
-
--- A filtered proof on a resolved table must also pass every
--- mandatory test attached to that table.
+-- The mixed-radix index uses the original widths and positions.
+-- Filtering does not re-run the checks or redistribute their fuel.
 def Tier.Wide (rows : List Row) (keep : Candidate → Bool) (js : List Nat) : Tier → Prop
   | .immediate => False
-  | .checked prior mask => prior.Wide rows keep js ∧ Fixed.Accepted (Fixed.restrict rows keep mask) js
+  | .joint prior ns mask => prior.Wide rows keep js ∧
+      ∃ ks, Fixed.original keep rows js = some ks ∧ Joint.Accepted ns mask ks
   | _ => True
+
+-- With just one binding the previous filtered flag and the joint
+-- mask at the recovered ordinal ask exactly the same question.
+theorem Tier.wide_single (prior : Tier) (keep : Candidate → Bool) (n : Nat) (mask : List Bool)
+    (nonempty : rows ≠ []) (hit : choose (rows.map (List.filter keep)) js = some ts) :
+    (prior.joint [n] mask).Wide rows keep js ↔
+      prior.Wide rows keep js ∧ Fixed.Accepted (Fixed.restrict rows keep mask) js := by
+  obtain ⟨ks,_,_,_,_,original⟩ := lift_digits keep hit
+  rw [Tier.Wide,original]
+  apply and_congr_right'
+  cases rows with
+  | nil => contradiction
+  | cons r rs =>
+    cases js with
+    | nil => contradiction
+    | cons j js =>
+      simp [Fixed.original,Option.bind_eq_some_iff] at original
+      obtain ⟨c,k,pos,tail,_,rfl⟩ := original
+      simp [Joint.Accepted,ChoiceTape.pack,Fixed.Accepted,Fixed.restrict,pos,and_assoc]
+
+#print axioms Tier.wide_single
 
 private theorem restore_tier {tier : Tier} {ks q} {keep : Candidate → Bool}
     (wide : tier.Wide rows keep js)
@@ -373,8 +392,7 @@ private theorem restore_tier {tier : Tier} {ks q} {keep : Candidate → Bool}
     (guarded : Resolved.Earlier base (factors rows) →
       Active tier.checks ks (Resolved.computed base (factors rows) ks))
     (seen : Observe.Holds tier.observers ks)
-    (chosen : choose rows ks = some ts)
-    (located : Located keep rows js ks) :
+    (original : Fixed.original keep rows js = some ks) :
     tier.Valid base (factors rows) ks := by
   induction tier generalizing q with
   | immediate => exact False.elim wide
@@ -383,9 +401,11 @@ private theorem restore_tier {tier : Tier} {ks q} {keep : Candidate → Bool}
   | observed =>
     obtain ⟨_,_,lower,_⟩ := Tier.observed_lower ordered
     exact ⟨kept,guarded (Resolved.pairLower_earlier lower),seen⟩
-  | checked prior mask ih =>
-    obtain ⟨_,lower,_⟩ := Tier.checked_lower ordered
-    exact ⟨ih wide.1 lower guarded seen,fixed_follow keep chosen located wide.2⟩
+  | joint prior ns mask ih =>
+    obtain ⟨_,lower,_⟩ := Tier.joint_lower ordered
+    obtain ⟨_,same,accepted⟩ := wide.2
+    cases Option.some.inj (original.symm.trans same)
+    exact ⟨ih wide.1 lower guarded seen,accepted⟩
 
 private theorem earlier_filter {keep : Candidate → Bool}
     (ordered : Resolved.Earlier base (factors rows)) :
@@ -434,7 +454,7 @@ theorem extend_selection (keep : Candidate → Bool)
     (hit : choose (rows.map (List.filter keep)) js = some ts) :
     ∃ ks, Resolved.Valid base (factors rows) ks ∧ choose rows ks = some ts ∧
       goals rows ks = goals (rows.map (List.filter keep)) js := by
-  obtain ⟨ks,selected,sameGoals,small,located⟩ := lift_digits keep hit
+  obtain ⟨ks,selected,sameGoals,small,located,_⟩ := lift_digits keep hit
   exact ⟨ks,(transport keep valid small located).1,selected,sameGoals⟩
 
 -- Reindex only the branch. Its operand digits still denote exactly
@@ -480,7 +500,7 @@ theorem extend_draw (keep : Candidate → Bool) {gs ds}
       Template.draw (table rows) ks ds = some (gs,ts) := by
   obtain ⟨_,hit⟩ := can_open (rows:=rows.map (List.filter keep)) (js:=js) (by
     simpa [Resolved.widths,factors,Function.comp_def] using valid.choose_spec.within)
-  obtain ⟨ks,_,_,small,located⟩ := lift_digits keep hit
+  obtain ⟨ks,_,_,small,located,_⟩ := lift_digits keep hit
   exact ⟨ks,(transport keep valid small located).1,redraw keep small located drawn⟩
 
 -- Keep the same goals and port digits. Only selected branches
@@ -495,10 +515,10 @@ theorem Target.guarded_ports {source path : String} (t : Target source path)
     ∃ words, Record.check t.tape words = true ∧ t.decodePair words = some (gs,ts) := by
   obtain ⟨_,hit⟩ := can_open (rows:=t.problem.rows.map (List.filter keep)) (js:=js) (by
     simpa [Resolved.widths,factors,Function.comp_def] using valid.choose_spec.within)
-  obtain ⟨ks,chosen,_,small,located⟩ := lift_digits keep hit
+  obtain ⟨ks,chosen,_,small,located,original⟩ := lift_digits keep hit
   obtain ⟨kept,same⟩ := transport keep valid small located
   apply t.complete_draw (js:=ks) _ (redraw keep small located drawn)
-  refine restore_tier wide t.problem.lowered kept ?_ ?_ chosen located
+  refine restore_tier wide t.problem.lowered kept ?_ ?_ original
   · intro prior
     rw [t.problem.activation,same prior]
     exact guards_follow keep located met
