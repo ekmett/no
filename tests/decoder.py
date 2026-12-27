@@ -2221,7 +2221,38 @@ via : branch -> leaf -> alias h
                 joint = run(start + src, *flags, "--bit-depth", "6")
                 assert sorted(bare) == sorted("\n".join(joint).replace("chosen = go\n", "").splitlines())
 
+        # A fixed callback result can have no named family head. An
+        # unrestricted binder leaves earlier locals and globals available.
+        local = "u : type\nv : type\ntoken : type\n"
+        neg = local + "nv : not u\nlift : (not u -> not u -> not u) -> token\n"
+        calls(neg, "token", ["lift (x y => x)", "lift (x y => y)", "lift (x y => nv)"], "")
+        linear = neg.replace("not u -> not u", "not u -o not u", 1)
+        calls(start + linear, "token", ["lift (x y => x)"], "chosen = go")
+        erased = local + "lift : ((0 x : not u) -> not u) -> token\n%query token"
+        for mode in [(), ("--draw",)]:
+            run(erased, *mode, "--proof", error=True)
+
+        # Both a local and a global function can consume x. The type
+        # alias unfolds before comparing the conclusions.
+        pair = local + ("uv : type = u & v\nmake : u -o uv\n"
+                        "lift : ((u -o uv) -> u -o (u & v)) -> token\n")
+        calls(pair, "token", ["lift (f x => f x)", "lift (f x => make x)"], "")
+        # The function's result refers to an older type variable under
+        # two function arguments. These indices move before conversion.
+        scoped = local + "z : u\nlift : ((0 a : type) -> (u -> u -> a) -o a) -> token\n"
+        calls(scoped, "token", ["lift (a f => f z z)"], "")
+
         # A missing projection of a declared LF premise can yield.
+        # The fact fixes an erased type that is not a scalar field.
+        facts = local + "tag : type -> type\nkey : tag (not u)\n"
+        lift = "lift : (0 a : type) -> (a -o a) -> tag a -> token\n"
+        for pre, fill in [(start, "chosen = go"), ("", "")]:
+            calls(pre + facts + lift, "token", ["lift (not u) (x => x) key"], fill)
+        missing = local + "tag : type -> type\n" + lift + "%query token"
+        assert "undefined relation tag/1" in run(missing, "--bit-depth", "4", error=True)
+        # An untyped caller has no such paired LF walk.
+        raw = facts + "%rule bad : tag u -> ask 1\n%query ask 1"
+        assert "undefined relation tag/1" in run(raw, "--bits", "-", error=True)
         # An untyped call of the wrong arity is still an error.
         malformed = ("u : type\ny : u\ntoken : u -> type\nlift : (u -o u) -> token y\n"
                      "%rule bad : token y y -> ask y\n%query ask y")
@@ -2239,6 +2270,68 @@ via : branch -> leaf -> alias h
                  "lift : {0 a : type}. (a -o v) -> tag a -> token\n")
         for facts in ("ku : tag u\nkv : tag v\n", "kv : tag v\nku : tag u\n"):
             calls(shape + facts, "token", ["lift (i => i) kv"], "")
+
+        # The type may have a written position in the proof. Recover
+        # it from the conclusion or from later siblings before choosing.
+        explicit = shape.replace("{0 a : type}.", "(0 a : type) ->")
+        calls(explicit + "ku : tag u\nkv : tag v\n", "token", ["lift v (i => i) kv"], "")
+        calls(start + explicit + "kv : tag v\n", "token", ["lift v (i => i) kv"], "chosen = go")
+        common = "u : type\nv : type\ntoken : type\ntag : type -> type\n"
+        calls(common + "lift : (0 a : type) -> (a -o a) -> tag a\n",
+              "tag u", ["lift u (i => i)"], "")
+        # One of these projections can reproduce an LF derivation.
+        # Count the checked applications, not their different spellings.
+        calls(common + "lift : (0 a : type) -> tag a\ncallback : (u -o u) -> tag u\n",
+              "tag u", ["lift u", "callback (i => i)"], "")
+        hidden = common + ("x : u\np : {0 t : type}. t -> type\nkey : tag (p x)\nready : v\n"
+                           "lift : v -> (0 a : type) -> (a -o a) -> tag a -> token\n")
+        calls(hidden, "token", ["lift ready (p x) (i => i) key"], "")
+
+        # Free types are choices on the same address as the rest of
+        # the proof. Compare concrete checked witnesses within a prefix.
+        identity = ("u : type\ntoken : type\n"
+                    "lift : (0 a : type) -> (a -o a) -> token\n"
+                    "win : type\njoin : lt 1 2 -> token -> win\n%query win\n")
+        for pre, fill in [(start, "chosen = go\n"), ("", "")]:
+            src = pre + identity
+            assert run(src) == ["win"]
+            proof.write_text("\n".join(run(src, "--proof")) + "\n")
+            run(src, "--verify-proof", proof)
+            rows = run(src, "--bit-depth", "9")
+            marker = "chosen = go" if pre else "win"
+            paths = [bounded(row)[0] for row in rows if ") " + marker in row]
+            graphs = [run(src, "--range", "--bits", b, "--proof-graph") for b in paths]
+            assert len(graphs) == len(set(map(tuple, graphs)))
+            for ty in ("nat", "int", "u", "bot"):
+                proof.write_text(fill + f"%check join decide (lift {ty} (i => i)) : win\n")
+                graph = subprocess.check_output([checker, "--compile-proof", proof, file],
+                                                text=True, timeout=15).splitlines()
+                assert graph in graphs
+            run(src, "--draw-answers", error=True)
+        # Reach the noninitial type u and revisit the earlier fill when
+        # the second query rejects the red branch.
+        retry = """color : type
+red : color
+blue : color
+u : type
+token : type
+lift : (0 a : type) -> (a -o u) -> token
+win : color -> type
+join : lt 1 2 -> token -> win red
+another : lt 1 2 -> token -> win blue
+%synth pick : color
+%query win pick
+late : color -> type
+later : late blue
+%query late pick
+"""
+        assert run(retry) == ["win pick", "late pick"]
+        certificate = run(retry, "--proof-graph")
+        proof.write_text("\n".join(certificate) + "\n")
+        assert run(retry, "--verify-proof", proof) == ["verified 3 LF obligations"]
+        paths = run(retry, "--bit-depth", "10")
+        assert any(run(retry, "--range", "--bits", bounded(row)[0], "--proof-graph") == certificate
+                   for row in paths if ") pick = blue" in row)
 
         # An independent named object is a premise. A genuinely
         # erased argument can supply a constant even at a linear type.

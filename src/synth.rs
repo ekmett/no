@@ -382,14 +382,51 @@ pub fn short_trace(k: &mut Kernel, source: Candidates<'_>, ty: Id) -> Result<Str
     Ok(s.trace.unwrap())
 }
 
+// Draw only the missing type. The enclosing matcher owns substitution
+// and the enclosing decoder owns every unvisited alternative.
+pub(super) fn query_type(
+    k: &mut Kernel,
+    source: Candidates<'_>,
+    locals: &[Id],
+    remaining: &mut usize,
+    d: &mut Decoder,
+    pool: &mut Pool,
+) -> Result<Option<Id>, String> {
+    let mut written = HashSet::new();
+    let mut search = Search::new(k, source, &mut written);
+    search.address = Some((d, pool));
+    search.request.erased = true;
+    for (level, &dom) in locals.iter().enumerate() {
+        search.k.tick()?;
+        search.domains.push(dom);
+        search.grades.push(Qty::Many);
+        search
+            .names
+            .push(crate::relational::hypothesis(search.k, level)?);
+    }
+    let Some(raw) = search.type_choice(remaining, true)? else {
+        return Ok(None);
+    };
+    Ok(Some(
+        search.limits.indices.get(&raw).copied().unwrap_or(raw),
+    ))
+}
+
 pub fn display(k: &mut Kernel, t: Id) -> Result<String, String> {
+    display_written(k, t, &mut HashSet::new())
+}
+pub(super) fn display_written(
+    k: &mut Kernel,
+    t: Id,
+    written: &mut HashSet<Id>,
+) -> Result<String, String> {
     Search::new(
         k,
         Candidates {
             objects: &[],
             scope: &Default::default(),
         },
-        &mut HashSet::new(),
+        written,
     )
     .display(t)
 }

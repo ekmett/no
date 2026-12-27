@@ -1485,6 +1485,14 @@ For example, if `lift : (u -o u) -> token` and
 from the queries, including through aliases and shared subgoals.
 It visits each reachable family once when finding these dependencies.
 
+A callback can return a fixed type without a named family head.
+For example, `lift : ((u -o (u & v)) -> u -o (u & v)) -> token`
+admits `lift (f x => f x)`. A visible `make : u -o (u & v)` also
+admits `lift (f x => make x)`. Search compares the result types in
+the scope of the callback and checks the usage of each binder.
+A result that still depends on an unknown argument can leave the
+search unresolved.
+
 Naming an independent argument can still leave a proof to find.
 For example, `lift : (r : u -o u) -> token` admits the same identity
 argument. The declared quantity still governs usage. Search checks
@@ -1492,11 +1500,25 @@ that no later argument type or result mentions this particular binder,
 even inside another binder. Implicit arguments still use inference.
 Numeric and list inputs keep their existing first-order choices.
 
+For an explicit erased type such as `(0 a : type)`, LF resolution
+first tries to infer `a` from the result and other premises. A later
+fact can fix the type of an earlier callback. If the type remains
+free, a single-answer query can use the same
+[type choices](#choosing-an-implicit-type) as synthesis.
+With `lift : (0 a : type) -> (a -o a) -> token`, for example,
+`%query token` can return `lift nat (x => x)` as evidence.
+The type choice uses the current address and remaining budget.
+Larger types can leave a bounded search incomplete.
+
 These routes apply to fully supplied LF calls without delayed argument
 alignment or arithmetic setup. When the written predicate also has
 clauses, the two routes share the address space. Search replays a
 projected proof through LF resolution and counts it once if both the
 checked goal and proof graphs match. This can change addresses.
+A visible proof such as `key : tag (not u)` can have no first-order
+clause. When the two routes share a query, a checked premise calling
+that family at its declared arity can then remain unresolved on the
+first-order path. The LF path can still use `key`.
 A successful proof does not establish exhaustive coverage for an
 open query or for `--draw-answers`.
 

@@ -996,13 +996,25 @@ impl Program {
         }
     }
 
+    // A direct result with one loose variable already exposes this
+    // argument to the projection. Premises and dropped slots can
+    // require the shared LF matcher before a type can be chosen.
+    fn type_witness(k: &Kernel, grade: crate::usage::Qty, domain: Id, body: Id) -> bool {
+        grade == crate::usage::Qty::Zero
+            && domain == crate::lf::TYPE
+            && (matches!(k.node(body), Node::Pi(..))
+                || k.fixed_under(body, 0)
+                || !k.fixed_under(body, 1))
+    }
+
     // Register only checked signature IDs. Do not reduce a dormant alias
     // or retain a node allocated by the projection trial.
-    pub(crate) fn register_object(&mut self, k: &Kernel, id: Id, line: usize) {
+    pub(crate) fn register_object(&mut self, k: &Kernel, id: Id, line: usize, projected: bool) {
         let mut ty = k.constant_type(id);
         let mut inspect = false;
-        while let Node::Pi(_, dom, body, binder) = k.node(ty) {
-            inspect |= matches!(binder, Binder::Named(_)) && k.maybe_premise(dom, body)
+        while let Node::Pi(q, dom, body, binder) = k.node(ty) {
+            inspect |= matches!(binder, Binder::Named(_))
+                && (k.maybe_premise(dom, body) || Self::type_witness(k, q, dom, body))
                 || matches!(k.node(dom), Node::Pi(..))
                 || matches!(k.node(dom), Node::Const | Node::App(..))
                     && k.rigid_head(dom).is_none();
@@ -1016,7 +1028,11 @@ impl Program {
         {
             self.offers.push((self.clauses.len(), id, line));
         }
+        // A checked rigid conclusion can contain a field that has no
+        // first-order representation. Keep its source owner on the
+        // same scoped index used by higher-order resolution.
         if inspect
+            || !projected && k.rigid_head(ty).is_some()
             || k.rigid_head(ty).is_none()
                 && matches!(k.node(ty), Node::Const | Node::Var(_) | Node::App(..))
         {

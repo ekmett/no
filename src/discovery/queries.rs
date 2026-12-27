@@ -118,7 +118,9 @@ pub(super) fn path(
             left = d.available(left);
             k.reserve_steps(0);
             let projected = matches!(resolved, relational::Resolution::ProjectedProof);
-            let target = if reconstruct || projected {
+            let target = if projected {
+                solver::Output::Projected(k)
+            } else if reconstruct {
                 solver::Output::Proof(k)
             } else if certify {
                 solver::Output::Certify(k, None)

@@ -369,12 +369,37 @@ fn program(
         if graph_mode && !typed {
             return Err("--proof-graph requires typed queries".into());
         }
-        if typed
+        let open = typed
             && q.all
             && q.family_route == Some(frontend::ProofRoute::Open)
-            && matches!(output, Output::Normal | Output::Witness)
+            && matches!(output, Output::Normal | Output::Witness);
+        let resolved = if !open
+            && typed
+            && matches!(output, Output::Normal | Output::Proof(_) | Output::Witness)
         {
-            let export = if matches!(output, Output::Witness) {
+            relational::answer(
+                &mut kernel,
+                &objects,
+                &program,
+                q,
+                if reconstruct {
+                    relational::Output::Proof(graph.as_mut())
+                } else if matches!(output, Output::Witness) {
+                    relational::Output::Witness
+                } else {
+                    relational::Output::Answer
+                },
+                &mut remaining,
+            )?
+        } else {
+            relational::Resolution::FirstOrder
+        };
+        if open || matches!(resolved, relational::Resolution::NeedsType) {
+            let export = if let Some(g) = &mut graph {
+                decoder::Export::Graph(g)
+            } else if reconstruct {
+                decoder::Export::Text
+            } else if matches!(output, Output::Witness) {
                 decoder::Export::Witness
             } else {
                 decoder::Export::Answers
@@ -384,32 +409,23 @@ fn program(
                 (&program, &objects),
                 q,
                 &mut search_pool,
-                budget,
+                remaining,
                 export,
                 &mut kernel,
             )?;
-            print!("{}", result.unwrap_or_else(|| "no_answer\n".into()));
+            let answer = result.unwrap_or_else(|| "no_answer\n".into());
+            if reconstruct {
+                if !answer.starts_with("%check ") {
+                    return Err(answer.trim().into());
+                }
+                if graph.is_none() {
+                    certificates.push_str(&answer);
+                }
+            } else {
+                print!("{answer}");
+            }
             continue;
         }
-        let resolved =
-            if typed && matches!(output, Output::Normal | Output::Proof(_) | Output::Witness) {
-                relational::answer(
-                    &mut kernel,
-                    &objects,
-                    &program,
-                    q,
-                    if reconstruct {
-                        relational::Output::Proof(graph.as_mut())
-                    } else if matches!(output, Output::Witness) {
-                        relational::Output::Witness
-                    } else {
-                        relational::Output::Answer
-                    },
-                    &mut remaining,
-                )?
-            } else {
-                relational::Resolution::FirstOrder
-            };
         let answer = if let relational::Resolution::Answer(answer) = resolved {
             if graph.is_some() {
                 // Resolution recorded the checked answer before its trial rewound.

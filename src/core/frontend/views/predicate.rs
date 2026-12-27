@@ -371,7 +371,13 @@ impl Program {
         while let Node::Pi(q, dom, body, binder) = k.node(ty) {
             k.tick()?;
             ty = body;
-            if !matches!(binder, crate::lf::Binder::Named(_)) || !k.named_premise(dom, body)? {
+            if !matches!(binder, crate::lf::Binder::Named(_)) {
+                continue;
+            }
+            if Self::type_witness(k, q, dom, body) {
+                return Ok(true);
+            }
+            if !k.named_premise(dom, body)? {
                 continue;
             }
             // The existing selector already enumerates erased slots

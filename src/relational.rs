@@ -38,6 +38,7 @@ enum Work {
     Goal(Id, Rc<Vec<Id>>, usize, Height, Option<Id>),
     Select(Goal),
     Apply(Id, usize),
+    TypeArgument(Id, Rc<Vec<Id>>, usize),
     Swap(usize, usize),
     Bind(String),
 }
@@ -61,13 +62,13 @@ impl Telescope {
         }
     }
 
-    fn next(&mut self, k: &mut Kernel) -> Result<Option<(Id, Binder)>, String> {
+    fn next(&mut self, k: &mut Kernel) -> Result<Option<(crate::usage::Qty, Id, Binder)>, String> {
         let head = k.whnf(self.ty)?;
         self.reduced |= head != self.ty;
-        if let Pi(_, dom, body, vis) = k.node(head) {
+        if let Pi(grade, dom, body, vis) = k.node(head) {
             self.ty = body;
             self.named |= matches!(vis, Binder::Named(_));
-            Ok(Some((dom, vis)))
+            Ok(Some((grade, dom, vis)))
         } else {
             self.ty = head;
             Ok(None)
@@ -89,7 +90,7 @@ enum Role {
 fn role(k: &mut Kernel, object: Id, family: Id) -> Result<Role, String> {
     let mut ty = Telescope::new(k.constant_type(object));
     let mut found = false;
-    while let Some((dom, vis)) = ty.next(k)? {
+    while let Some((_, dom, vis)) = ty.next(k)? {
         let mut domain = Telescope::new(dom);
         if domain.next(k)?.is_some() {
             while domain.next(k)?.is_some() {}
@@ -344,14 +345,26 @@ fn clause(
     ty: Id,
     goal: Id,
     scope: usize,
+    mut type_slots: Option<&mut Vec<usize>>,
 ) -> Result<Option<Vec<Id>>, String> {
     let mut cursor = Telescope::new(ty);
     let mut domains = Vec::new();
     let mut pos = 0;
-    while let Some((dom, vis)) = cursor.next(m.kernel())? {
+    while let Some((grade, dom, vis)) = cursor.next(m.kernel())? {
         pos += 1;
         let arg = match vis {
             Binder::Implicit => m.fresh(head, pos, scope),
+            // Query reconstruction can delay an explicit erased type
+            // until the conclusion or a sibling fixes the same hole.
+            Binder::Named(_) if grade == crate::usage::Qty::Zero && dom == TYPE => {
+                let slots = type_slots
+                    .as_deref_mut()
+                    .ok_or("unsupported explicit LF argument")?;
+                let hole = m.fresh(head, pos, scope);
+                slots.push(domains.len());
+                domains.push(hole);
+                hole
+            }
             Binder::Named(_) if !m.kernel().named_premise(dom, cursor.ty)? => {
                 return Err("unsupported explicit LF argument".into())
             }
@@ -363,6 +376,17 @@ fn clause(
         cursor.ty = m.kernel().subst(cursor.ty, arg)?;
     }
     let result = cursor.ty;
+    // The matcher defers conversion on closed equations. Without a
+    // shared family head we must check this equation before charging
+    // an interval for the rule, after instantiation and weakening.
+    let k = m.kernel();
+    if k.fixed_under(goal, scope)
+        && k.fixed_under(result, scope)
+        && k.rigid_head(goal).is_none()
+        && !k.equal_at(result, goal, scope)?
+    {
+        return Ok(None);
+    }
     if !m.constrain(result, goal, scope)? {
         return Ok(None);
     }
@@ -379,6 +403,9 @@ struct Frontier {
     unresolved: bool,
     // Guide this trial with a checked proof, never a second address.
     checked_proof: Option<Id>,
+    query: bool,
+    type_cost: usize,
+    needs_type: bool,
     // Number of saved alternatives already proved empty. After any
     // backtracking, resume ordinary ordered iterative deepening.
     forced: Option<usize>,
@@ -436,12 +463,69 @@ impl Frontier {
     }
 }
 
+// Keep fixed types with no named family on the same declaration
+// cursor. A local variable is fixed only at its original binder depth.
+// TYPE has its own bucket so type declarations do not compete with
+// proof terms on every lookup.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Family {
+    Named(Id),
+    Universe,
+    Fixed,
+}
+
+impl Family {
+    // A function stored at level l can end in a type from that
+    // context under several more binders. Only remove binders that
+    // do not occur in the result. Otherwise the head is still open.
+    fn local(k: &mut Kernel, ty: Id, level: usize) -> Result<Option<Self>, String> {
+        let mut cursor = Telescope::new(ty);
+        let mut count = 0;
+        while cursor.next(k)?.is_some() {
+            count += 1;
+        }
+        if let Some(head) = k.rigid_head(cursor.ty) {
+            return Ok(Some(Self::Named(head)));
+        }
+        let mut ty = cursor.ty;
+        if !k.fixed_under(ty, level + count) {
+            return Ok(None);
+        }
+        while count != 0 && !k.fixed_under(ty, 0) {
+            let Some(outer) = k.strengthen(ty)? else {
+                return Ok(None);
+            };
+            ty = outer;
+            count -= 1;
+        }
+        Ok(Self::fixed(k, ty, level))
+    }
+
+    fn of(k: &Kernel, t: Id, scope: usize) -> Option<Self> {
+        if let Some(head) = k.rigid_head(t) {
+            Some(Self::Named(head))
+        } else {
+            Self::fixed(k, t, scope)
+        }
+    }
+
+    fn fixed(k: &Kernel, t: Id, scope: usize) -> Option<Self> {
+        if t == TYPE {
+            Some(Self::Universe)
+        } else if k.fixed_under(t, scope) && !matches!(k.node(t), Pi(..)) {
+            Some(Self::Fixed)
+        } else {
+            None
+        }
+    }
+}
+
 // A goal resumes at the next local or declaration. All term IDs saved
 // here belong to the prefix protected by the matching alternative.
 #[derive(Clone)]
 struct Goal {
     term: Id,
-    family: Id,
+    family: Family,
     locals: Rc<Vec<Id>>,
     // Depth from the root, independent of the current frontier. Growing
     // it therefore preserves the allowance of every unvisited sibling.
@@ -468,7 +552,7 @@ struct Heads<'a> {
     source: Candidates<'a>,
     uncertain: bool,
     rest: std::slice::Iter<'a, Id>,
-    families: HashMap<Id, Vec<Head>>,
+    families: HashMap<Family, Vec<Head>>,
 }
 
 #[derive(Clone, Copy)]
@@ -478,19 +562,20 @@ struct Head {
 }
 
 impl Heads<'_> {
-    fn get(&mut self, k: &mut Kernel, family: Id, i: usize) -> Result<Option<Head>, String> {
+    fn get(&mut self, k: &mut Kernel, family: Family, i: usize) -> Result<Option<Head>, String> {
         if let Some(&head) = self.families.get(&family).and_then(|v| v.get(i)) {
             return Ok(Some(head));
         }
         for &id in self.rest.by_ref() {
             k.tick()?;
             let result = Telescope::new(k.constant_type(id)).result(k)?;
-            if let Some(key) = k.rigid_head(result.ty) {
+            if let Some(key) = Family::of(k, result.ty, 0) {
                 // Unfolding may have built a temporary term. Retain only
                 // declaration IDs and original patterns across rollback.
                 let head = Head {
                     id,
-                    pattern: (!result.reduced && !result.named).then_some(result.ty),
+                    pattern: (matches!(key, Family::Named(_)) && !result.reduced && !result.named)
+                        .then_some(result.ty),
                 };
                 self.families.entry(key).or_default().push(head);
                 if key == family {
@@ -534,13 +619,13 @@ impl Goal {
             k.tick()?;
             let i = self.next;
             self.next += 1;
-            // Weakening preserves the rigid family. Leave the local
-            // arguments to matching in the extended context.
-            let ty = self.locals[d - 1 - i];
-            let result = Telescope::new(ty).result(k)?;
-            match k.rigid_head(result.ty) {
+            // Weakening preserves the family. Compare the actual type
+            // after moving it to the context of the requested goal.
+            let level = d - 1 - i;
+            let ty = self.locals[level];
+            match Family::local(k, ty, level)? {
                 Some(family) if family == self.family => return Ok(Some(Candidate::Local(i, ty))),
-                None if !k.fixed_under(result.ty, d) => heads.uncertain = true,
+                None => heads.uncertain = true,
                 _ => (),
             }
         }
@@ -646,6 +731,7 @@ impl Candidate {
         &self,
         m: &mut Matcher<'_>,
         goal: &Goal,
+        type_slots: Option<&mut Vec<usize>>,
     ) -> Result<Option<(Id, Vec<Id>)>, String> {
         let (head, ty) = match *self {
             Candidate::Decide => return Ok(Some((m.kernel().push(Decide), Vec::new()))),
@@ -655,7 +741,8 @@ impl Candidate {
             }
             Candidate::Object(id) => (id, m.kernel().constant_type(id)),
         };
-        clause(m, head, ty, goal.term, goal.locals.len()).map(|ds| ds.map(|ds| (head, ds)))
+        clause(m, head, ty, goal.term, goal.locals.len(), type_slots)
+            .map(|ds| ds.map(|ds| (head, ds)))
     }
 }
 
@@ -680,7 +767,7 @@ fn select_clause(
         // its tentative equations into the next sibling.
         m.save()?;
         let ready = candidate
-            .instantiate(m, goal)
+            .instantiate(m, goal, search.query.then_some(&mut Vec::new()))
             .map(|matched| matched.map(|(_, domains)| domains.len()));
         m.reject()?;
         m.kernel().check_budget()?;
@@ -728,6 +815,7 @@ fn resolve<T>(
     accept: &mut Accept<'_, T>,
 ) -> Result<Option<T>, String> {
     let source = heads.source;
+    search.query = true;
     drive(
         m,
         heads,
@@ -759,6 +847,7 @@ fn resolve<T>(
 #[derive(PartialEq, Eq, PartialOrd, Ord, Clone, Copy)]
 enum Readiness {
     Ready,
+    Type,
     FlexibleBinder,
     Blocked,
 }
@@ -775,7 +864,7 @@ fn readiness(m: &mut Matcher<'_>, mut ty: Id, mut d: usize) -> Result<Readiness,
             ty = body;
             d += 1;
         } else {
-            if m.kernel().rigid_head(wh).is_some() {
+            if Family::of(m.kernel(), wh, d).is_some() {
                 return Ok(ready);
             }
             break;
@@ -785,23 +874,27 @@ fn readiness(m: &mut Matcher<'_>, mut ty: Id, mut d: usize) -> Result<Readiness,
     Ok(Readiness::Blocked)
 }
 
-fn earlier_operand(
+fn earlier_operand<T: Into<Option<Id>>>(
     m: &mut Matcher<'_>,
-    goal: Id,
+    goal: T,
     d: usize,
-    rest: impl Iterator<Item = (usize, Id)>,
+    rest: impl Iterator<Item = (usize, T)>,
 ) -> Result<Option<usize>, String> {
-    if m.kernel().fixed_under(goal, d) {
-        return Ok(None);
-    }
-    let mut best = readiness(m, goal, d)?;
+    let mut best = match goal.into() {
+        Some(t) if m.kernel().fixed_under(t, d) => return Ok(None),
+        Some(t) => readiness(m, t, d)?,
+        None => Readiness::Type,
+    };
     let mut selected = None;
     for (i, ty) in rest {
         if best == Readiness::Ready {
             break;
         }
         m.kernel().tick()?;
-        let next = readiness(m, ty, d)?;
+        let next = match ty.into() {
+            Some(t) => readiness(m, t, d)?,
+            None => Readiness::Type,
+        };
         if next < best {
             best = next;
             selected = Some(i);
@@ -814,22 +907,29 @@ fn earlier_operand(
 // operands of this application. Swapping two operands schedules the
 // inverse permutation on their proofs just before reconstruction.
 fn schedule(m: &mut Matcher<'_>, task: &mut Work, todo: &mut Vec<Work>) -> Result<(), String> {
-    let Work::Goal(goal, locals, ..) = task else {
-        return Ok(());
+    // A rigid sibling gets the first chance to solve a type slot.
+    // A genuinely open type is chosen before a blocked callback.
+    let (goal, d) = match task {
+        Work::Goal(goal, locals, ..) => (Some(*goal), locals.len()),
+        Work::TypeArgument(_, locals, ..) => (None, locals.len()),
+        _ => return Ok(()),
     };
-    if !matches!(todo.last(), Some(Work::Goal(..))) {
+    let sibling = |step: &Work| matches!(step, Work::Goal(..) | Work::TypeArgument(..));
+    if !todo.last().is_some_and(sibling) {
         return Ok(());
     }
-    let rest = todo.iter().enumerate().rev().map_while(|(i, step)| {
-        if let Work::Goal(ty, ..) = step {
-            Some((i, *ty))
-        } else {
-            None
-        }
-    });
-    if let Some(i) = earlier_operand(m, *goal, locals.len(), rest)? {
+    let rest = todo
+        .iter()
+        .enumerate()
+        .rev()
+        .map_while(|(i, step)| match step {
+            Work::Goal(ty, ..) => Some((i, Some(*ty))),
+            Work::TypeArgument(..) => Some((i, None)),
+            _ => None,
+        });
+    if let Some(i) = earlier_operand(m, goal, d, rest)? {
         let mut start = todo.len();
-        while start > 0 && matches!(todo[start - 1], Work::Goal(..)) {
+        while start > 0 && sibling(&todo[start - 1]) {
             m.kernel().tick()?;
             start -= 1;
         }
@@ -863,6 +963,15 @@ fn proof_arguments(k: &mut Kernel, head: Id, args: &mut Vec<Id>) -> Result<(), S
     Ok(())
 }
 
+pub(super) fn hypothesis(k: &mut Kernel, d: usize) -> Result<String, String> {
+    let mut name = format!("hyp{}", d);
+    while k.declared(&name) {
+        k.tick()?;
+        name.push('\'');
+    }
+    Ok(name)
+}
+
 fn drive<T>(
     m: &mut Matcher<'_>,
     heads: &mut Heads<'_>,
@@ -893,6 +1002,42 @@ fn drive<T>(
                     }
                     stack.push(f);
                 }
+                Work::TypeArgument(hole, locals, depth) => {
+                    let d = locals.len();
+                    let value = m.normal(hole, d)?;
+                    if matches!(m.kernel().node(value), Symbol(_)) {
+                        let Some((decoder, pool)) = &mut address else {
+                            // A guide cannot justify an unobserved type
+                            // choice. The ordinary cursor yields immediately
+                            // to the same decoder that owns paid queries.
+                            search.needs_type = search.checked_proof.is_none();
+                            return Ok(None);
+                        };
+                        let Some(start) = search.depth.checked_sub(depth + search.type_cost) else {
+                            decoder.unresolved();
+                            break;
+                        };
+                        let mut left = start;
+                        let Some(t) = crate::synth::query_type(
+                            m.kernel(),
+                            heads.source,
+                            &locals,
+                            &mut left,
+                            decoder,
+                            pool,
+                        )?
+                        else {
+                            break;
+                        };
+                        search.type_cost += start - left;
+                        if m.choose_type(value, t, d).is_err() {
+                            m.kernel().check_budget()?;
+                            search.unresolved = true;
+                            break;
+                        }
+                    }
+                    stack.push(hole);
+                }
                 Work::Bind(name) => {
                     let body = stack.pop().ok_or("missing LF search body")?;
                     stack.push(m.kernel().lambda(name, body));
@@ -910,11 +1055,7 @@ fn drive<T>(
                             search.truncated = true;
                             break;
                         }
-                        let mut name = format!("hyp{}", d);
-                        while m.kernel().declared(&name) {
-                            m.kernel().tick()?;
-                            name.push('\'');
-                        }
+                        let name = hypothesis(m.kernel(), d)?;
                         Rc::make_mut(&mut locals).push(dom);
                         todo.push(Work::Bind(name));
                         let child = match wanted {
@@ -927,8 +1068,8 @@ fn drive<T>(
                             None => None,
                         };
                         todo.push(Work::Goal(body, locals, depth + 1, height, child));
-                    } else if let Some(family) = m.kernel().rigid_head(goal) {
-                        if guided {
+                    } else if let Some(family) = Family::of(m.kernel(), goal, d) {
+                        if guided || !matches!(family, Family::Named(_)) {
                             for level in 0..d {
                                 m.kernel().tick()?;
                                 let ty = locals[level];
@@ -946,7 +1087,7 @@ fn drive<T>(
                             wanted,
                             next: 0,
                             decision: depth > 1
-                                && m.kernel().comparison_head(family)
+                                && matches!(family, Family::Named(id) if m.kernel().comparison_head(id))
                                 && m.kernel().fixed_under(goal, 0),
                             probe: Probe::Fresh,
                         }));
@@ -981,7 +1122,9 @@ fn drive<T>(
                         if retry {
                             m.save()?;
                         }
-                        let candidate = candidate.instantiate(m, &goal);
+                        let mut slots = Vec::new();
+                        let candidate =
+                            candidate.instantiate(m, &goal, search.query.then_some(&mut slots));
                         match candidate {
                             Ok(Some((head, domains)))
                                 if search.fits(
@@ -1017,7 +1160,17 @@ fn drive<T>(
                                     }
                                 }
                                 todo.push(Work::Apply(head, domains.len()));
+                                let arity = domains.len();
                                 for (i, premise) in domains.into_iter().rev().enumerate() {
+                                    if slots.last() == Some(&(arity - 1 - i)) {
+                                        slots.pop();
+                                        todo.push(Work::TypeArgument(
+                                            premise,
+                                            goal.locals.clone(),
+                                            goal.depth + 1 + i,
+                                        ));
+                                        continue;
+                                    }
                                     todo.push(Work::Goal(
                                         premise,
                                         goal.locals.clone(),
@@ -1065,6 +1218,58 @@ fn drive<T>(
     }
 }
 
+// The matcher returns checked types with all implicit arguments
+// present. Recover the brace marks only for these substitutions;
+// ordinary proof applications still request normal inference.
+fn written_types(k: &mut Kernel, raw: Id, solved: Id) -> Result<HashSet<Id>, String> {
+    let mut written = HashSet::new();
+    let mut todo = vec![(raw, solved)];
+    while let Some((before, after)) = todo.pop() {
+        k.tick()?;
+        match (k.node(before), k.node(after)) {
+            (App(f, x), App(g, y)) => todo.extend([(f, g), (x, y)]),
+            (Lam(_, b), Lam(_, c)) => todo.push((b, c)),
+            (Symbol(_), _) => {
+                let mut types = vec![after];
+                let mut spine = Vec::new();
+                while let Some(mut node) = types.pop() {
+                    k.tick()?;
+                    match k.node(node) {
+                        App(..) => {
+                            while let App(f, x) = k.node(node) {
+                                k.tick()?;
+                                spine.push((node, x));
+                                types.push(x);
+                                node = f;
+                            }
+                            if !matches!(k.node(node), Const) {
+                                spine.clear();
+                                continue;
+                            }
+                            let mut ty = k.constant_type(node);
+                            for (app, arg) in spine.drain(..).rev() {
+                                let wh = k.whnf(ty)?;
+                                let Pi(_, _, body, binder) = k.node(wh) else {
+                                    return Err("invalid inferred type spine".into());
+                                };
+                                if binder == Binder::Implicit {
+                                    written.insert(app);
+                                }
+                                ty = k.subst(body, arg)?;
+                            }
+                        }
+                        Pi(_, a, b, _) | With(a, b) => types.extend([a, b]),
+                        Not(a) | Lam(_, a) => types.push(a),
+                        _ => (),
+                    }
+                }
+            }
+            _ => (),
+        }
+    }
+    Ok(written)
+}
+
 fn complete(
     m: &mut Matcher<'_>,
     source: Candidates<'_>,
@@ -1072,19 +1277,31 @@ fn complete(
     raw: Id,
 ) -> Result<Option<(Id, Suggestion)>, String> {
     let claim = m.finish(original)?;
+    // Resolve the shared witnesses at their original lexical depths.
+    let mut written = HashSet::new();
+    let raw = if m.kernel().fixed_under(raw, 0) {
+        raw
+    } else {
+        let solved = m.finish(raw)?;
+        written = written_types(m.kernel(), raw, solved)?;
+        solved
+    };
     m.kernel().check_closed(claim, TYPE, false)?;
     let term = crate::elab::candidate(
         m.kernel(),
         raw,
         Some(claim),
-        Default::default(),
+        crate::elab::Hypotheses {
+            written: Some(&written),
+            ..Default::default()
+        },
         Some(source.scope),
     )?;
     if m.kernel().check_derivation(term, claim).is_err() {
         m.kernel().check_budget()?;
         return Ok(None);
     }
-    let text = crate::synth::display(m.kernel(), raw)?;
+    let text = crate::synth::display_written(m.kernel(), raw, &mut written)?;
     Ok(Some((claim, Suggestion { term, text })))
 }
 
@@ -1129,6 +1346,7 @@ fn solve_family<T>(
     source: Candidates<'_>,
     goal: Id,
     unresolved: &mut bool,
+    needs_type: &mut bool,
     mut accept: impl FnMut(&mut Kernel, Id, Suggestion) -> Result<Option<T>, String>,
 ) -> Result<Option<T>, String> {
     let mut heads = Heads {
@@ -1148,6 +1366,10 @@ fn solve_family<T>(
             ..Frontier::default()
         };
         let found = m.attempt(|m| resolve(m, &mut heads, goal, &mut pass, None, &mut accept))?;
+        if pass.needs_type {
+            *needs_type = true;
+            return Ok(None);
+        }
         depth = pass.depth;
         if found.is_some() {
             return Ok(found);
@@ -1247,18 +1469,17 @@ fn direct(m: &mut Matcher<'_>, mut raw: Id, domains: &[Id], locals: &[Id]) -> Re
         }
         let (arg, dom) = operands[i];
         let goal = m.normal(dom, d)?;
-        let Some(family) = m.kernel().rigid_head(goal) else {
+        let Some(family) = Family::of(m.kernel(), goal, d) else {
             return Ok(false);
         };
         let k = m.kernel();
-        let ty = match k.node(arg) {
-            Const => k.constant_type(arg),
-            Var(i) => k.weaken(locals[d - i - 1], i + 1)?,
+        let (ty, level) = match k.node(arg) {
+            Const => (k.constant_type(arg), 0),
+            Var(i) => (k.weaken(locals[d - i - 1], i + 1)?, d),
             _ => return Ok(false),
         };
-        let result = Telescope::new(ty).result(k)?;
-        if k.rigid_head(result.ty) != Some(family)
-            || !matches!(clause(m, arg, ty, goal, d)?, Some(ds) if ds.is_empty())
+        if Family::local(k, ty, level)? != Some(family)
+            || !matches!(clause(m, arg, ty, goal, d,None)?, Some(ds) if ds.is_empty())
         {
             return Ok(false);
         }
@@ -1289,7 +1510,7 @@ pub(super) fn viable(
     let mut applicable = Viability::Absent;
     matching(k, |m| {
         m.attempt::<()>(|m| {
-            if let Ok(Some(domains)) = clause(m, head, ty, goal, scope) {
+            if let Ok(Some(domains)) = clause(m, head, ty, goal, scope, None) {
                 for &domain in &domains {
                     applicable = Viability::Blocked;
                     if readiness(m, domain, scope)? != Readiness::Blocked {
@@ -1345,7 +1566,7 @@ pub(super) fn application(
                 depth: crate::lf::MAX_CHECK_DEPTH,
                 ..Frontier::default()
             };
-            let Some(domains) = clause(m, head, ty, goal, locals.len())? else {
+            let Some(domains) = clause(m, head, ty, goal, locals.len(), None)? else {
                 return Ok(None);
             };
             let mut arguments = Vec::new();
@@ -1467,6 +1688,7 @@ fn claim_text(
 }
 
 pub enum Resolution {
+    NeedsType,
     ProjectedProof,
     Answer(String),
     Rejected(String),
@@ -1838,6 +2060,7 @@ pub(crate) fn answer_with(
             }
         }
     }
+    let mut needs_type = false;
     let result = if incomplete {
         String::new()
     } else {
@@ -1917,12 +2140,15 @@ pub(crate) fn answer_with(
                             accept,
                         )
                     }
-                    None => solve_family(m, source, goal, &mut incomplete, accept),
+                    None => solve_family(m, source, goal, &mut incomplete, &mut needs_type, accept),
                 }
             })?;
             Ok(candidate.unwrap_or_default())
         })?
     };
+    if needs_type {
+        return Ok(Resolution::NeedsType);
+    }
     incomplete |= route.partial_projection();
     if let Some((d, _)) = draw {
         if result.is_empty() && (hidden || incomplete) {

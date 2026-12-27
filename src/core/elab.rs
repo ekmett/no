@@ -371,6 +371,19 @@ impl Matcher<'_> {
             && !self.0.compatible(lhs, rhs, depth)?)
     }
 
+    // A paid witness supplies syntax, not merely a conversion class.
+    // Preserve its spelling while retrying constraints normally.
+    pub fn choose_type(&mut self, hole: Id, value: Id, depth: usize) -> Result<(), String> {
+        let e = &mut self.0;
+        if e.holes.get(&hole).is_none_or(|h| h.solution.is_some()) || !e.k.fixed_under(value, depth)
+        {
+            return Err("expected a free type slot and scoped witness".into());
+        }
+        let before = e.solved;
+        e.bind(hole, value, depth)?;
+        e.retry(before)
+    }
+
     pub fn finish(&mut self, term: Id) -> Result<Id, String> {
         self.0.copy(term, 0, 0, None, true)
     }

@@ -1519,6 +1519,16 @@ impl Program {
         self.signatures.rigid.get(name).copied()
     }
 
+    pub fn has_lf_owner(&self, name: &str, arity: usize) -> bool {
+        self.signatures
+            .fields
+            .get(name)
+            .is_some_and(|sig| sig.implicit.len() == arity)
+            && self
+                .rigid_head(name)
+                .is_some_and(|head| self.resolution.contains_key(&Some(head)))
+    }
+
     pub fn returns_nat(&self, name: &str, arity: usize) -> bool {
         self.signatures
             .fields

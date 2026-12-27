@@ -1350,16 +1350,12 @@ impl Parser {
         }
         for (i, &c) in ctors.iter().enumerate() {
             self.objects.push(c);
-            self.program
-                .register_object(k, c, self.tokens[self.members[i].0].line);
+            let line = self.tokens[self.members[i].0].line;
             let full = k.spelling(c).unwrap().to_string();
-            self.program.clause(
-                k,
-                k.constant_type(c),
-                self.tokens[self.members[i].0].line,
-                &full,
-                true,
-            )?;
+            let projected = self
+                .program
+                .clause(k, k.constant_type(c), line, &full, true)?;
+            self.program.register_object(k, c, line, projected);
         }
         self.inferred.clear();
         Ok(format!("%data {}", name))
@@ -1616,12 +1612,13 @@ impl Parser {
     ) -> Result<(), String> {
         if self.discovery.is_some() {
             self.objects.push(id);
-            if k.project(&mut self.projection, |k| {
+            let projected = k.project(&mut self.projection, |k| {
                 self.program.clause(k, ty, line, name, true)
-            })? {
+            })?;
+            if projected {
                 self.qualify(k);
             }
-            self.program.register_object(k, id, line);
+            self.program.register_object(k, id, line, projected);
         }
         Ok(())
     }

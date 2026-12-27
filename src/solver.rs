@@ -160,6 +160,7 @@ enum Step {
     Wait,
     Exhausted,
     Fail,
+    Unprojected(Id, String),
     Cover(Vec<(Id, usize)>, bool),
     Complete(Word, Vec<Id>),
     Enumerate(Id, Candidates, Option<(Id, Vec<Id>)>),
@@ -1515,6 +1516,23 @@ impl State {
             _ => None,
         }
     }
+    fn checked_premise(&self, id: Id, budget: &mut usize) -> bool {
+        for instance in self.proofs.iter().rev() {
+            *budget = budget.saturating_sub(1 + instance.args.len());
+            if *budget == 0 {
+                return false;
+            }
+            if instance
+                .args
+                .iter()
+                .any(|a| matches!(a, Argument::Premise(i) if *i == id))
+            {
+                return true;
+            }
+        }
+        false
+    }
+
     fn clauses(
         &mut self,
         id: Id,
@@ -1565,20 +1583,22 @@ impl State {
         if !found {
             // A typed LF premise can have owners but no executable
             // first-order clause. Its projection remains inconclusive.
-            if program.blocked(&name)
-                || decoded
-                    && query.is_some_and(|q| q.family_route.is_some() && id != q.root)
-                    && program
-                        .rigid_head(&name)
-                        .is_some_and(|id| program.resolution.contains_key(&Some(id)))
-            {
+            if program.blocked(&name) {
                 return Step::Wait;
             }
-            return Step::Error(format!(
+            let reason = format!(
                 "undefined relation {}/{}",
                 builtin::spelling(&name),
                 args.len()
-            ));
+            );
+            return if decoded
+                && query.is_some_and(|q| id != q.root)
+                && program.has_lf_owner(&name, args.len())
+            {
+                Step::Unprojected(id, reason)
+            } else {
+                Step::Error(reason)
+            };
         }
         self.branch(program, id, args, alternatives)
     }
@@ -3320,6 +3340,9 @@ pub enum Output<'a> {
         Option<String>,
     ),
     Proof(&'a mut Kernel),
+    // A checked LF arm also owns this query. The projection's proof
+    // must be available for the same graph replay as a direct proof.
+    Projected(&'a mut Kernel),
     Certify(&'a mut Kernel, Option<&'a mut Certifier<'a>>),
 }
 
@@ -3331,6 +3354,7 @@ impl Output<'_> {
             | Self::Search(k)
             | Self::Checked(k)
             | Self::Proof(k)
+            | Self::Projected(k)
             | Self::Certify(k, _) => k,
             Self::Assignment(_) => unreachable!("scalar assignment has no LF definitions"),
         }
@@ -3472,7 +3496,10 @@ fn drive(
     mut decoder: Option<(&mut Decoder, &mut Cache)>,
     budget: &mut usize,
 ) -> Result<String, String> {
-    let certify = matches!(output, Output::Certify(..) | Output::Proof(_));
+    let certify = matches!(
+        output,
+        Output::Certify(..) | Output::Proof(_) | Output::Projected(_)
+    );
     let mut rejected = match &mut output {
         Output::Graph(_, _, prior) => prior.take(),
         _ => None,
@@ -3483,7 +3510,11 @@ fn drive(
     let mut retained = 0;
     let reconstruct = matches!(
         output,
-        Output::Checked(_) | Output::Graph(..) | Output::Proof(_) | Output::Census(..)
+        Output::Checked(_)
+            | Output::Graph(..)
+            | Output::Proof(_)
+            | Output::Projected(_)
+            | Output::Census(..)
     );
     let resume = if let Some((d, cache)) = &mut decoder {
         let start = cache.start(prog, p, d, budget);
@@ -3545,7 +3576,11 @@ fn drive(
     let early = decoder.is_none()
         && matches!(
             output,
-            Output::Checked(_) | Output::Proof(_) | Output::Graph(..) | Output::Search(_)
+            Output::Checked(_)
+                | Output::Proof(_)
+                | Output::Projected(_)
+                | Output::Graph(..)
+                | Output::Search(_)
         );
     let mut suspended = 0usize;
     let mut out = String::new();
@@ -4135,7 +4170,18 @@ fn drive(
                 Step::Exhausted => continue, // Return via the shared budget boundary.
                 Step::Fail => break None,
                 Step::Error(msg) => return Err(msg),
-                Step::Wait => {
+                Step::Wait | Step::Unprojected(..) => {
+                    if let Step::Unprojected(id, reason) = step {
+                        // A missing rule is inconclusive only for a real
+                        // premise of a typed caller on a shared LF walk.
+                        if !matches!(output, Output::Projected(_)) || !s.checked_premise(id, budget)
+                        {
+                            if *budget == 0 {
+                                continue;
+                            }
+                            return Err(reason);
+                        }
+                    }
                     if let Some(g) = job {
                         // A named operand keeps its role on retry: a
                         // later pin can expose a neutral scalar. Once a
