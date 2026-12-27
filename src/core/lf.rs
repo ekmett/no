@@ -2056,7 +2056,7 @@ impl Kernel {
     // No contraction outside a reader's width. The unmodified
     // application can still compare structurally, without granting
     // conversion to an oversized computed numeral.
-    fn calculate_natural(
+    pub(crate) fn calculate_natural(
         &mut self,
         op: NaturalOp,
         mut x: Word,

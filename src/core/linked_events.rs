@@ -3,7 +3,7 @@
 //! prefix but introduces no name or graph root. Queries use the completed
 //! signature.
 use super::{evidence, grade, lookup, Id, Kernel, Modules, Node, Parser, Qty, Stream, TYPE};
-use crate::lf::{Binder, Decision, MAX_CHECK_DEPTH, NAT};
+use crate::lf::{Binder, Decision, NaturalOp, MAX_CHECK_DEPTH, NAT};
 use crate::lf_parse::{variable, Binding, Certificate, Input, Request};
 use crate::number::Word;
 use std::collections::{HashMap, HashSet};
@@ -288,6 +288,26 @@ struct Surface<'a> {
     left: &'a mut usize,
 }
 
+#[derive(Default)]
+struct Pattern {
+    names: HashSet<String>,
+    arithmetic: bool,
+    nested: bool,
+    implicit: bool,
+}
+
+// The query parser preserves raw symbol names until the signature is
+// complete. Resolve only the two primitive operators, never an alias.
+fn operation(k: &Kernel, f: Id) -> Option<(NaturalOp, Id)> {
+    let Node::App(op, x) = k.node(f) else {
+        return None;
+    };
+    let Node::Symbol(_) = k.node(op) else {
+        return None;
+    };
+    Some((k.natural_op(k.lookup(k.spelling(op)?).ok()?)?, x))
+}
+
 impl Surface<'_> {
     fn query_node(&mut self, k: &mut Kernel, depth: usize) -> Result<(), String> {
         if depth > MAX_CHECK_DEPTH || *self.left == 0 {
@@ -295,6 +315,35 @@ impl Surface<'_> {
         }
         *self.left -= 1;
         k.tick()
+    }
+
+    // Evaluate the exact source tree before lowering. Every operation
+    // and operand counts, even under multiplication by zero. A materialized
+    // value cannot turn an opaque or computed definition into a literal.
+    fn number(&mut self, k: &mut Kernel, t: Id, depth: usize) -> Result<Word, String> {
+        self.query_node(k, depth)?;
+        match k.node(t) {
+            Node::Num(n) if natural(k, n) => Ok(n),
+            Node::Symbol(_) => {
+                let id = k.lookup(k.spelling(t).ok_or("missing linked arithmetic name")?)?;
+                InputNat::read(k, self.globals, &[], id)
+                    .and_then(|n| n.value(self.globals))
+                    .ok_or_else(|| "expected a known natural in linked arithmetic".into())
+            }
+            Node::App(f, y) => {
+                let (op, x) = operation(k, f).ok_or("expected add or mul in linked arithmetic")?;
+                self.query_node(k, depth + 1)?;
+                self.query_node(k, depth + 2)?;
+                if self.written.contains(&t) || self.written.contains(&f) {
+                    return Err("expected explicit linked arithmetic arguments".into());
+                }
+                let a = self.number(k, x, depth + 2)?;
+                let b = self.number(k, y, depth + 1)?;
+                k.calculate_natural(op, a, b)?
+                    .ok_or_else(|| "linked arithmetic exceeds natural width".into())
+            }
+            _ => Err("expected a literal, natural name, add or mul".into()),
+        }
     }
 
     // Preserve the canonical syntax comparison for ground queries.
@@ -305,25 +354,39 @@ impl Surface<'_> {
         k: &mut Kernel,
         t: Id,
         depth: usize,
-        names: &mut HashSet<String>,
+        pattern: &mut Pattern,
     ) -> Result<Option<Id>, String> {
         if depth > 1 {
+            if let Node::App(f, _) = k.node(t) {
+                if operation(k, f).is_some() {
+                    pattern.arithmetic = true;
+                    let n = self.number(k, t, depth)?;
+                    return Ok(Some(k.push(Node::Num(n))));
+                }
+                pattern.nested = true;
+            }
             if matches!(k.node(t), Node::Num(n) if natural(k, n)) {
                 self.query_node(k, depth)?;
                 return Ok(Some(t));
             }
             if let Some(name) = hole(k, t) {
-                names.insert(name.to_owned());
+                pattern.names.insert(name.to_owned());
                 // Bound the source vocabulary shared with the LF reader.
                 // This counts "_" once. Each occurrence still binds afresh.
-                if names.len() > QUERY_NAMES {
+                if pattern.names.len() > QUERY_NAMES {
                     return Err("too many linked query variable names".into());
                 }
                 self.query_node(k, depth)?;
                 return Ok(None);
             }
         }
-        let (goal, ty, primitive) = self.spine(k, t, depth, names)?;
+        let (goal, ty, primitive) = self.spine(k, t, depth, pattern)?;
+        if depth == 1
+            && pattern.arithmetic
+            && (primitive || pattern.implicit || pattern.nested || goal.is_none())
+        {
+            return Err("expected a ground explicit family for linked arithmetic".into());
+        }
         // A primitive comparison can only be the entire checked goal.
         // Its two operands must already be fixed before lowering.
         if primitive
@@ -348,7 +411,7 @@ impl Surface<'_> {
         k: &mut Kernel,
         t: Id,
         depth: usize,
-        names: &mut HashSet<String>,
+        pattern: &mut Pattern,
     ) -> Result<(Option<Id>, Id, bool), String> {
         self.query_node(k, depth)?;
         match k.node(t) {
@@ -362,14 +425,15 @@ impl Surface<'_> {
                 Ok((Some(id), k.constant_type(id), primitive))
             }
             Node::App(f, x) => {
-                let (f, ty, primitive) = self.spine(k, f, depth + 1, names)?;
+                let (f, ty, primitive) = self.spine(k, f, depth + 1, pattern)?;
                 let Node::Pi(_, _, rest, binder) = k.node(ty) else {
                     return Err("linked query exceeds written parameters".into());
                 };
                 if self.written.contains(&t) != (binder == Binder::Implicit) {
                     return Err("linked query argument visibility mismatch".into());
                 }
-                let x = self.pattern(k, x, depth + 1, names)?;
+                pattern.implicit |= binder == Binder::Implicit;
+                let x = self.pattern(k, x, depth + 1, pattern)?;
                 Ok((
                     f.zip(x).map(|(f, x)| k.push(Node::App(f, x))),
                     rest,
@@ -565,7 +629,6 @@ fn explicit_type(
 ) -> Result<(Id, Id), String> {
     parser.expect(":")?;
     let raw = parser.expr(k)?;
-    parser.expect(".")?;
     let ty = parser.elaborate(k, raw, None)?;
     Surface {
         globals,
@@ -575,6 +638,33 @@ fn explicit_type(
     }
     .explicit(k, raw, ty, 1, false)?;
     Ok((raw, ty))
+}
+
+// A source definition contributes one checked signature entry, even
+// when its body is absent from the reachable evidence graph.
+fn natural_body(
+    k: &mut Kernel,
+    parser: &mut Parser,
+    globals: &Globals,
+    left: &mut usize,
+) -> Result<Id, String> {
+    *left = left
+        .checked_sub(1)
+        .ok_or("linked LF definition too large")?;
+    k.tick()?;
+    if !parser
+        .tokens
+        .get(parser.at + 1)
+        .is_some_and(|t| t.ends_declaration())
+    {
+        return Err("expected one natural literal or name".into());
+    }
+    let body = parser.expr(k)?;
+    if InputNat::read(k, globals, &[], body).is_none() {
+        return Err("expected a natural literal or earlier natural name".into());
+    }
+    k.check_closed(body, NAT, true)?;
+    Ok(body)
 }
 
 // Check the single written witness against this exact prefix.
@@ -593,6 +683,7 @@ fn fixed_check(
         return Err("expected an earlier proof name or decide".into());
     }
     let (_, goal) = explicit_type(k, parser, globals, left)?;
+    parser.expect(".")?;
     k.check_closed(goal, TYPE, false)?;
     let term = parser.elaborate(k, proof, Some(goal))?;
     match (k.node(proof), k.node(term)) {
@@ -623,7 +714,7 @@ pub(super) fn run(
             // Only inspect complete lexer tokens. Grades 0 and 1 are
             // single characters and do not require a spelling check.
             t.public_marker
-                || matches!(t.text.as_str(), "=" | "<" | ">" | "!=" | "<=" | ">=")
+                || matches!(t.text.as_str(), "<" | ">" | "!=" | "<=" | ">=")
                 || (t.text.len() > 1 && t.text.as_bytes()[0].is_ascii_digit() && !decimal(&t.text))
                 || (t.text.starts_with('%')
                     && !matches!(t.text.as_str(), "%synth" | "%query" | "%check"))
@@ -658,6 +749,7 @@ pub(super) fn run(
     let mut left = NODES;
     let mut slot = 0usize;
     let mut checks = 0usize;
+    let mut definitions = 0usize;
     let mut terminal = false;
     while !parser.peek().is_empty() {
         if slot + checks + parser.pending_search.len() >= 4097 {
@@ -681,7 +773,21 @@ pub(super) fn run(
         let binding = parser.eat("%synth");
         terminal = binding;
         let name = parser.constant_name()?;
+        let colon = parser.at;
         let (raw, ty) = explicit_type(&mut k, &mut parser, &globals, &mut left)?;
+        let body = if parser.eat("=") {
+            // Require the exact three tokens `: nat =` before the body.
+            if binding || proof.total != 0 || raw != NAT || ty != NAT || parser.at != colon + 3 {
+                return Err(
+                    "expected an explicit natural definition before the first binding".into(),
+                );
+            }
+            definitions += 1;
+            Some(natural_body(&mut k, &mut parser, &globals, &mut left)?)
+        } else {
+            None
+        };
+        parser.expect(".")?;
         if binding {
             k.check_closed(ty, TYPE, false)?;
             let b = Binding {
@@ -702,10 +808,10 @@ pub(super) fn run(
             parser.finish(&mut k, &b, term, "replayed")?;
         } else {
             k.classify(ty)?;
-            k.declare(&name, ty, None)?;
+            k.declare(&name, ty, body)?;
         }
         let id = k.lookup(&name)?;
-        let value = if binding && ty == NAT {
+        let value = if (binding || body.is_some()) && ty == NAT {
             k.tick()?;
             k.definition(id)
                 .and_then(|t| InputNat::read(&k, &globals, &[], t))
@@ -715,6 +821,11 @@ pub(super) fn run(
         };
         globals.insert(id, value);
     }
+    // Preserve the exclusion of equality and local definition syntax
+    // elsewhere, including expressions simplified during parsing.
+    if definitions != parser.tokens.iter().filter(|t| t.text == "=").count() {
+        return Err("unexpected equality in linked LF source".into());
+    }
     if parser.pending_search.is_empty() && (proof.total == 0 || !terminal) {
         return Err("expected linked LF bindings".into());
     }
@@ -722,38 +833,42 @@ pub(super) fn run(
     // definitions have been installed, regardless of source position.
     let mut goals = Vec::new();
     for &(_, raw, _) in &parser.pending_search {
+        let mut pattern = Pattern::default();
         let goal = Surface {
             globals: &globals,
             written: &parser.written,
             locals: Vec::new(),
             left: &mut left,
         }
-        .pattern(&mut k, raw, 1, &mut HashSet::new())?;
-        goals.push((raw, goal));
+        .pattern(&mut k, raw, 1, &mut pattern)?;
+        goals.push((raw, goal, pattern.arithmetic));
     }
     parser.lower_search(&mut k)?;
     if goals.len() != parser.program.queries.len() {
         return Err("wrong linked query count".into());
     }
-    for ((raw, expected), q) in goals.into_iter().zip(&parser.program.queries) {
+    for ((raw, expected, scheduled), q) in goals.into_iter().zip(&parser.program.queries) {
         if !q.typed(&k)
             || q.all
             || !q.public_positions().is_empty()
             || !q.inputs().is_empty()
-            || !q.setup.is_empty()
+            || q.setup.is_empty() == scheduled
         {
             return Err("expected an explicit typed linked query".into());
         }
-        // Lowering can record a value for a name or a closed call.
-        // The declaration must occur at its original position in
-        // the goal, even if the value is already known.
+        // A scheduled goal has a checked literal at each computation.
+        // Other positions keep their written names. Certificate::query
+        // reproduces the per-query setup and visits its original names
+        // after both roots, before the final byte comparison.
         let mut required = HashSet::new();
         for id in q.constants() {
             k.tick()?;
             if !query_name(&k, &globals, id) {
                 return Err("unsupported computed query operand".into());
             }
-            required.insert(id);
+            if !scheduled {
+                required.insert(id);
+            }
         }
         let (goal, term) = proof.query(&mut k, q)?;
         let graph = proof.graph.as_mut().unwrap();

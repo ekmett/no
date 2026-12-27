@@ -1110,6 +1110,21 @@ fn linked_roles(k: &mut Kernel, declarations: &[Id], goal: Id) -> Result<bool, S
     Ok(false)
 }
 
+// Definitions are outside the opaque v2 prefix, even if their
+// declaration is unused. A single v2 goal keeps its own grammar.
+fn linked_source(parser: &Parser) -> bool {
+    let mut binding = false;
+    for token in &parser.tokens {
+        match token.text.as_str() {
+            "%synth" if !binding => binding = true,
+            "%synth" | "%query" | "%check" => return true,
+            "=" if !binding => return true,
+            _ => (),
+        }
+    }
+    false
+}
+
 pub fn run(
     modules: &Modules,
     source: &str,
@@ -1118,17 +1133,7 @@ pub fn run(
     budget: usize,
 ) -> Result<String, String> {
     let mut parser = Parser::new(source)?;
-    if parser
-        .tokens
-        .iter()
-        .any(|t| matches!(t.text.as_str(), "%query" | "%check"))
-        || parser
-            .tokens
-            .iter()
-            .filter(|t| t.text == "%synth")
-            .nth(1)
-            .is_some()
-    {
+    if linked_source(&parser) {
         return linked::run(modules, parser, source, dag, events, budget);
     }
     let data = parser.tokens.iter().any(|t| t.text == "%data");

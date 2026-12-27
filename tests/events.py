@@ -307,6 +307,15 @@ def live_arithmetic(source):
 
 
 def natural_telescopes(source):
+    # A comment cannot select linked replay. A local definition in
+    # a constructor type is still outside both event grammars.
+    token = "%data token : nat -> type where\n  seed : token "
+    goal = "\n%synth key : token 4"
+    source.write_text(token + "4 # oldSize : nat = 4" + goal)
+    trace(source, "key = seed")
+    source.write_text(token + "(let i : nat = 4 in i)" + goal)
+    outside_fragment("key = seed")
+
     # A nullary motive still has an erased subject argument. A recursive
     # field of this family is a bare atom in the generated algebra.
     source.write_text("%data token : type where\n  seed : token\n  wrap : token -o token\n"
@@ -428,6 +437,53 @@ def terminal_queries():
         assert rows.startswith("NO-EVENTS-3\n") and rows == run(no, "--events", dag, source)
         verify(source, rows)
         return graph, rows
+
+    # A checked definition occupies a slot even when canonical evidence
+    # omits it. Its presence selects linked replay before reading the graph.
+    size = "oldSize : nat = 4\n"
+    one = "%synth n : nat\n"
+    source.write_text(one)
+    plain = trace(source, "n = 7")
+    original = dag.read_text()
+    source.write_text(size + one)
+    graph, rows = replay("n = 7")
+    assert graph == original and rows.splitlines()[-1].startswith("root 2 ")
+    reject(plain)
+    reject(change(rows, "root", 1, lambda _: 1))
+    source.write_text("oldSize : type = 4\n" + one)
+    reject_judgment(rows)
+
+    # Identical numeric values cannot replace the written declaration
+    # dependency. Both aliases are installed before the checked binding.
+    alias = size + "copy : nat = oldSize\n"
+    source.write_text(alias + one + "%check decide : lt n 5")
+    graph, rows = replay("n = copy")
+    assert "def oldSize " in graph and "def copy " in graph
+    assert rows.count("\nroot ") == 1 and "\nroot 3 " in rows
+    reject_graph(rows, graph.replace("num 4\n", "num 3\n"))
+    source.write_text(size + "copy : nat = 4\n" + one + "%check decide : lt n 5")
+    reject_judgment(rows)
+    source.write_text(alias.replace("= 4", "= 5") + one + "%check decide : lt n 5")
+    reject_judgment(rows)
+    source.write_text("unknown : nat\ncopy : nat = unknown\n" + one)
+    replay("n = copy")
+
+    # The query sees the prefix value but its setup still names the
+    # exact operand. The declarations and the query each own one slot.
+    source.write_text(alias + "p : nat -> type\nhit : p 5\n%query p (add copy 1)")
+    graph, rows = replay("%check hit : p 5")
+    assert "(+ (copy) 1)" in graph and "\nroot 5 " in rows
+    reject_graph(rows, graph.replace("(+ (copy) 1)", "(+ (oldSize) 1)"))
+
+    source.write_text(f"huge : nat = {2**256 - 1}\n" + one)
+    replay("n = huge")
+    for body in ("04", "add 2 2", "(4)", str(2**256)):
+        source.write_text(f"oldSize : nat = {body}\n" + one)
+        outside_fragment("n = 7")
+    source.write_text(one + size + "%synth m : nat")
+    outside_fragment("n = 7\nm = oldSize")
+    source.write_text("oldSize : int = 4\n" + one)
+    outside_fragment("n = 7")
 
     # Fixed source checks add no roots. Both readers still check
     # each one against the supplied earlier assignment.
@@ -907,6 +963,41 @@ def terminal_queries():
         source.write_text("%query " + goal)
         outside_fragment("%check decide : lt 1 2")
 
+    # The first-use schedule is local to each query. Commuting a sum
+    # preserves its value but changes the source operation. A temporary
+    # of the same name from the previous query cannot supply its value.
+    source.write_text("%synth n : nat\np : nat -> type\nthree : p 3\nsix : p 6\n"
+                      "%query p (add 1 n)\n%query p (mul 3 n)")
+    graph, rows = replay("n = 2\n%check three : p 3\n%check six : p 6")
+    first, second = [line for line in graph.splitlines() if line.startswith("query %")]
+    assert first.split(" := ")[0] == second.split(" := ")[0]
+    assert "(+ 1 (n))" in first and "(* 3 (n))" in second
+    reject_graph(rows, graph.replace("(+ 1 (n))", "(+ (n) 1)"))
+    reject_graph(rows, graph.replace(second+"\n", ""))
+    reject_graph(rows, graph.replace(second, first))
+
+    # Equal literal expressions share a slot. Repeated occurrences
+    # of an assigned name still have distinct operand addresses.
+    pair = "p : nat -> nat -> type\nok : p 3 3\n"
+    source.write_text(pair+"%query p (add 1 2) (add 1 2)")
+    graph, _ = replay("%check ok : p 3 3")
+    setup, = [line for line in graph.splitlines() if line.startswith("query %")]
+    slot = setup.split()[1]
+    assert f"query (p {slot} {slot})\n" in graph
+    source.write_text(pair+"%synth n : nat\n%query p (add 1 n) (add 1 n)")
+    graph, rows = replay("n = 2\n%check ok : p 3 3")
+    a, b = [line for line in graph.splitlines() if line.startswith("query %")]
+    assert a != b and a+"\n"+b in graph
+    reject_graph(rows, graph.replace(a+"\n"+b, b+"\n"+a))
+
+    # Only scheduled fields acquire numerals. A bare name keeps
+    # its identity, and even an unused intermediate must fit.
+    source.write_text("p : nat -> nat -> type\nok : p 2 3\n%synth n : nat\n%query p n (add 1 n)")
+    replay("n = 2\n%check ok : p n 3")
+    outside_fragment("n = 2\n%check ok : p 2 3")
+    source.write_text(f"p : nat -> type\nzero : p 0\n%query p (mul (add {2**256-1} 1) 0)")
+    outside_fragment("%check zero : p 0")
+
     # A written decimal stays a literal through the source, query row
     # and checked goal. The single-binding format keeps its own route.
     natural = "p : nat -> type\npy : p 1\n"
@@ -926,7 +1017,7 @@ def terminal_queries():
     limit = 2**256
     replay(f"%check any {limit-1} : p {limit-1}")
     outside_fragment(f"%check any {limit} : p {limit}")
-    for pattern in ("01", "public 1", "(add 0 1)"):
+    for pattern in ("01", "public 1"):
         source.write_text(natural + "%query p " + pattern)
         outside_fragment("%check py : p 1")
     source.write_text(natural + "%query p (X+1)")
