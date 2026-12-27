@@ -1,5 +1,5 @@
 import OpenLawChecks
-import RawBounds
+import AppliedDefinition
 
 /- Universal equations apply the declaration to the variables already
    in scope. Selecting a branch need not inspect its sibling's body. -/
@@ -20,18 +20,6 @@ theorem original_variables (scope : Scoped n body) :
     intro i used
     simp [Eliminators.read,variables,scope i used]
   exact same.trans (Eliminators.serial_parallel [] body).symm
-
--- Substitute precisely the original sequence of arguments. The
--- application order and the de Bruijn environment have opposite orders.
-theorem call_applied {args : List Raw} (defined : p.body key = some (closeLams n body))
-    (length : args.length = n) :
-    Forward p (apps (.atom key) args) (instantiate args.reverse 0 body) := by
-  apply Foundation.applyDefinition
-  rw [defined,Option.some.injEq,length]
-  clear defined length
-  induction n with
-  | zero => rfl
-  | succ m ih => exact congrArg Raw.lam ih
 
 theorem call_exact (defined : p.body key = some (closeLams n body)) (scope : Scoped n body) :
     Forward p (apps (.atom key) (variables n 0)) body := by
@@ -83,7 +71,6 @@ theorem observe_exact {path : Path}
     Forward p (observe path (apps (.atom key) (variables n 0))) u :=
   observe_forward (call_exact defined scope) hit
 
-#print axioms call_applied
 #print axioms observe_applied
 #print axioms call_exact
 #print axioms observe_exact

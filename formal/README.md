@@ -3464,6 +3464,29 @@ application tree that determines those lists is a separate problem.
 An empty block has an empty internal record. The text reader still
 requires a plan with at least one private slot and one gate.
 
+[PermutationRows.lean](PermutationRows.lean) compares several such
+orders after renaming their supplied variables. Each observation names
+two rows and a list of distinct addresses at each endpoint. The addresses
+can be sparse. For each demand position the two selected variables must
+have the same renamed address.
+
+[PermutationSlice.lean](PermutationSlice.lean) exchanges supply and
+demand in the arithmetic block. Its wire for variable `j` carries
+`2^i` exactly when demand `i` reads that variable. A pinned order uses
+only public literals. [PermutationWires.lean](PermutationWires.lean)
+matches variables by renamed address and compares their powers with
+one equality gate per variable. Different address sets force a positive
+wire to equal zero. Neither construction enumerates possible orders.
+
+[PermutationExact.lean](PermutationExact.lean) proves exact replay.
+`framed_sound` recovers typed forward orders, every comparison and the
+original private words. `framed_complete` encodes every valid tuple with
+the same public trailer. The bounds are 256 positions per row, 4,096 rows,
+4,096 positions in total, 16,384 comparisons and 32,768 referenced positions
+counting repetitions, plus the physical slot and gate limits. The caller
+must reserve space for the trailer. [A conflicting cycle](PermutationExamples.lean)
+compiles and rejects every record without consulting a search procedure.
+
 [Spine.lean](Spine.lean) turns the selected order into a closed
 application of the fixed function. `Spine.projected` proves that
 reading the arguments back out recovers the accepted full record.

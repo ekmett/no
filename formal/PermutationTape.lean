@@ -36,7 +36,7 @@ def partials : Nat → List Nat → List Nat
   | _, [] | _, [_] => []
   | z, x::y::xs => (z+x) :: partials (z+x) (y::xs)
 
-private def address (i j : Nat) := i+1+2*j
+def address (i j : Nat) := i+1+2*j
 
 private def totals (i : Nat) : Nat → List Group → List Gate
   | _, [] => []
@@ -101,23 +101,24 @@ private theorem built (emitted : build supply demand i = some b) :
   obtain ⟨⟨len,cap⟩,same,limit,rfl⟩ := emitted
   exact ⟨len,cap,fun g h => same _ h,limit,rfl⟩
 
+private theorem position_count (xs : List α) (a : α) : (positions xs a).length = xs.count a := by
+  induction xs with
+  | nil => simp [positions]
+  | cons x xs ih =>
+    simp only [positions,List.getElem?_toArray] at ih ⊢
+    rw [List.length_cons,List.range_succ_eq_map,List.filter_cons,List.filter_map]
+    simp [Function.comp_def,List.count_cons]
+    split <;> simp_all
+
 -- Emission already checks every multiplicity, including labels missing
 -- from one side. Consequently there is a total routing of the addresses.
 theorem build_perm (emitted : build supply demand i = some b) : supply.Perm demand := by
-  have count (xs : List α) (a : α) : (positions xs a).length = xs.count a := by
-    induction xs with
-    | nil => simp [positions]
-    | cons x xs ih =>
-      simp only [positions,List.getElem?_toArray] at ih ⊢
-      rw [List.length_cons,List.range_succ_eq_map,List.filter_cons,List.filter_map]
-      simp [Function.comp_def,List.count_cons]
-      split <;> simp_all
   apply List.perm_iff_count.mpr
   intro a
   by_cases seen : a ∈ supply ++ demand
   · have mem : group supply demand a ∈ groups supply demand :=
       List.mem_map.mpr ⟨_,mem_eraseDups.mpr seen,rfl⟩
-    simpa [group,count] using ((built emitted).2.2.1 _ mem).2.symm
+    simpa [group,position_count] using ((built emitted).2.2.1 _ mem).2.symm
   · simp at seen
     rw [List.count_eq_zero_of_not_mem seen.1,List.count_eq_zero_of_not_mem seen.2]
 
@@ -203,6 +204,23 @@ theorem sound {v : Values} (emitted : build supply demand i = some b)
   refine Eq.trans (congrArg List.sum (List.map_congr_left ?_)) total
   intro j hj
   exact (factor (positions_subset hj) cap products).2.1.symm
+
+-- The first factor at a demand position is the exact power of the
+-- selected supply rank. Other blocks can compare these wires directly.
+theorem address_power {v : Values} (emitted : build supply demand i = some b)
+    (fixed : ∀ j k, b.slots[j]? = some (some k) → v (i+j) = k)
+    (ok : Accept b.gates v) {j : Nat} (inside : j < demand.length) :
+    v (address i j) = 2^((b.order v)[j]?.getD 0) := by
+  obtain ⟨_,_,_,_,rfl⟩ := built emitted
+  simp only [emit,independent] at fixed ok ⊢
+  exact (factor inside (split_fixed fixed).1 ok.1).2.1
+
+theorem address_inside (emitted : build supply demand i = some b)
+    {j : Nat} (inside : j < demand.length) :
+    i ≤ address i j ∧ address i j < i + b.slots.length := by
+  obtain ⟨_,_,_,_,rfl⟩ := built emitted
+  simp [address,emit,prefixSlots,Nat.ne_of_gt (Nat.zero_lt_of_lt inside)]
+  omega
 
 theorem chain_length (t i prev xs) :
     (chain t i prev xs).length = max 1 xs.length := by
@@ -599,20 +617,37 @@ private theorem space (supply demand : List α) (i : Nat) :
     Function.comp_def,group,Group.slots,List.length_cons,List.length_replicate]
   simp [prefixSlots,Nat.add_comm 1,apply_ite List.length]
 
-theorem capacity (h : Assigned supply demand order) :
-    (build supply demand i).isSome ↔ supply.length ≤ 256 ∧ i + required supply demand ≤ 4096 := by
+theorem slots_eq (emitted : build supply demand i = some b) :
+    b.slots.length = required supply demand := by
+  rw [(built emitted).2.2.2.2,space]
+
+-- Structural admission is independent of any selected order.
+theorem build_iff :
+    (build supply demand i).isSome ↔ supply.Perm demand ∧
+      demand.length ≤ 256 ∧ i + required supply demand ≤ 4096 := by
   constructor
   · intro someBlock
     obtain ⟨block,ok⟩ := Option.isSome_iff_exists.mp someBlock
-    obtain ⟨len,small,_,bound,rfl⟩ := built ok
-    exact ⟨len.symm ▸ small,by rwa [← space supply demand i]⟩
-  · rintro ⟨small,room⟩
-    have classes : valid (groups supply demand) = true :=
-      List.all_eq_true.mpr (fun g m => decide_eq_true (class_data h small g m).1)
-    have guardLen : supply.length = demand.length ∧ demand.length ≤ 256 :=
-      ⟨lengths h,lengths h ▸ small⟩
+    exact ⟨build_perm ok,(built ok).2.1,by rw [← slots_eq ok]; exact (limits ok).1⟩
+  · rintro ⟨perm,small,room⟩
+    have classes : valid (groups supply demand) = true := by
+      apply List.all_eq_true.mpr
+      intro g mem
+      obtain ⟨a,seen,rfl⟩ := List.mem_map.mp mem
+      have present : a ∈ demand := by
+        simpa [perm.mem_iff] using mem_eraseDups.mp seen
+      exact decide_eq_true ⟨positive present,by
+        simp [group,position_count,List.perm_iff_count.mp perm a]⟩
     rw [← space supply demand i] at room
-    simp [build,guard,classes,guardLen.1,guardLen.2,room]
+    simp [build,guard,classes,perm.length_eq,small,room]
+
+theorem capacity (h : Assigned supply demand order) :
+    (build supply demand i).isSome ↔ supply.length ≤ 256 ∧ i + required supply demand ≤ 4096 := by
+  have perm : supply.Perm demand := by
+    apply List.perm_iff_count.mpr
+    intro a
+    simpa [position_count] using (h.class_perm a).length_eq.symm
+  rw [build_iff,perm.length_eq,and_iff_right perm]
 
 private def initial (order : List Nat) : List Nat :=
   if order.length = 0 then [] else 2^(order.length-1) :: pairs (order.length-1) order
@@ -1011,6 +1046,10 @@ private def boundary (supply demand : List Nat) : Bool :=
 #guard boundary [1] [1]
 #guard boundary [7,4,7] [7,7,4]
 
+#print axioms address_power
+#print axioms address_inside
+#print axioms slots_eq
+#print axioms build_iff
 #print axioms capacity
 #print axioms complete
 #print axioms record
