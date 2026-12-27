@@ -338,18 +338,25 @@ elim : {0 n : idx} -> token n -o (0 p : idx -> type) -> int -o p n
 
     # A shorter caller may leave an arrow in the result. Retain each
     # graph, even when two callers agree after eta expansion.
-    def addressed(text, depth, expected, *, cutoff=False):
+    def addressed(text, depth, expected, *, cutoff=False, open_scalar=False):
         flags = () if depth is None else ("--synth-depth", str(depth))
         rows = run(no, *flags, "--bit-depth", "8", source).splitlines()
+        # Whole-walk incompleteness has no address. Check it separately
+        # from an individual suspended path at the depth boundary.
+        assert (rows[-1] == "unresolved") == open_scalar
+        if open_scalar:
+            rows.pop()
         graphs = []
         unresolved = False
         for line in rows:
             address, caller = line.split()[0], line.partition(") ")[2]
+            assert caller, line
             args = (*flags, "--range", "--bits", address)
             assert run(no, *args, source).strip() == line
             if caller == "unresolved":
                 unresolved = True
-                run(no, *args, "--proof-graph", source, reject=True)
+                for flag in ("--proof", "--proof-graph"):
+                    assert run(no, *args, flag, source, reject=True).strip().endswith(" " + line)
                 continue
             graph = run(no, *args, "--proof-graph", source)
             term.write_text(caller)
@@ -371,8 +378,17 @@ elim : {0 n : idx} -> token n -o (0 p : idx -> type) -> int -o p n
             short.add(compile_graph(text, "post"))
         assert len(full) == 2 and full.isdisjoint(short)
         assert run(no, "--synth-depth", "0", "--proof-graph", source) in short
-        addressed(text, 0, short, cutoff=True)
-        addressed(text, 1, short | full)
+        # A scalar operand can still consume v exactly once in other
+        # ways. Arithmetic lies outside the relative graph fragment.
+        if need == "int":
+            term.write_text("use = v x y => post (add v 129) x y\n")
+            arithmetic = run(check, "--compile-proof", term, source)
+            term.unlink()
+            dag.write_text(arithmetic)
+            run(check, "--verify-proof", dag, source)
+            assert arithmetic not in short | full
+        addressed(text, 0, short, cutoff=True, open_scalar=need == "int")
+        addressed(text, 1, short | full, open_scalar=need == "int")
         shallow = ("--synth-depth", "1")
         assert "budget" in run(no, "--steps", "64", "--proof-graph", source, reject=True)
         assert "budget_exhausted" in run(no, *shallow, "--steps", "1", "--bits", "-", source)

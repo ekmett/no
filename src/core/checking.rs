@@ -129,6 +129,20 @@ impl Kernel {
             codomain,
             binder,
         } = app;
+        // Observe the selected application's independent scalar slots
+        // after substitution. A checked operand can spend linear inputs
+        // and still admit arithmetic with an arbitrary literal. This
+        // observation only informs discovery about incomplete coverage.
+        if let Annotations::Scalar(field) = ann {
+            if !field.open
+                && spine.term == field.root
+                && binder != Binder::Implicit
+                && matches!(self.whnf(domain)?, super::NAT | super::INT)
+                && self.braced_premise(domain, codomain)?
+            {
+                field.open = true;
+            }
+        }
         let pending = if prefixes.len() == spine.base {
             spine.outer.take()
         } else {

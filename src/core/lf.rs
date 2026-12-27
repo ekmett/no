@@ -425,7 +425,20 @@ impl From<CheckError> for String {
     }
 }
 
+// Discovery probes can either compare checked spines or ask if the
+// selected application leaves an independent scalar choice open.
+pub enum Observation<'a> {
+    Distinct(&'a mut SpineSet),
+    Scalar(&'a mut bool),
+}
+
+struct ScalarOperand {
+    root: Id,
+    open: bool,
+}
+
 enum Annotations<'a> {
+    Scalar(&'a mut ScalarOperand),
     None,
     Shared(&'a mut CheckedArguments),
     Record(&'a mut HashMap<Id, Option<Id>>),
@@ -2465,11 +2478,16 @@ impl Kernel {
         locals: crate::elab::Hypotheses<'_>,
         (grades, live): (&[Qty], bool),
         scope: Option<&crate::scope::Scope>,
-        seen: Option<&mut SpineSet>,
+        observation: Option<Observation<'_>>,
     ) -> Result<Option<(Id, Residual)>, String> {
+        let (seen, scalar) = match observation {
+            None => (None, None),
+            Some(Observation::Distinct(seen)) => (Some(seen), None),
+            Some(Observation::Scalar(open)) => (None, Some(open)),
+        };
         let start = self.nodes.len();
         let names = self.names.len();
-        let result = self.try_open(raw, expected, locals, grades, live, scope);
+        let result = self.try_open(raw, expected, locals, (grades, live), scope, scalar);
         self.context.clear();
         let fresh = match (&result, seen, scope) {
             (Ok((_, _, term)), Some(set), Some(names))
@@ -2496,9 +2514,9 @@ impl Kernel {
         raw: Id,
         expected: Option<Id>,
         locals: crate::elab::Hypotheses<'_>,
-        grades: &[Qty],
-        live: bool,
+        (grades, live): (&[Qty], bool),
         scope: Option<&crate::scope::Scope>,
+        scalar: Option<&mut bool>,
     ) -> Result<(Id, Residual, Id), String> {
         let term = crate::elab::candidate(self, raw, expected, locals, scope)?;
         let mut env = Residual::new(live);
@@ -2515,7 +2533,21 @@ impl Kernel {
         }
         self.mark_givens(0, locals.givens)?;
         if let Some(a) = expected {
-            Ok((a, self.check(term, a, env, &mut Annotations::None)?, term))
+            let rest = if let Some(open) = scalar {
+                // A widening inserted around the result is not the head
+                // that supplied the selected short application.
+                let root = match (self.node(term), self.node(raw)) {
+                    (App(f, x), App(g, _)) if f == self.of_nat && f != g => x,
+                    _ => term,
+                };
+                let mut field = ScalarOperand { root, open: false };
+                let rest = self.check(term, a, env, &mut Annotations::Scalar(&mut field))?;
+                *open = field.open;
+                rest
+            } else {
+                self.check(term, a, env, &mut Annotations::None)?
+            };
+            Ok((a, rest, term))
         } else {
             let (ty, rest) = self.infer(term, env, &mut Annotations::None)?;
             Ok((ty, rest, term))

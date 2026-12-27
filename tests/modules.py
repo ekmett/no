@@ -146,14 +146,15 @@ copied : list nat = common::empty""")
     cert.write_text(evidence)
     run(active + query, "--verify-proof", cert)
 
-    # A missing search projection matters only for an active clause.
+    # Open scalar callback bodies matter only for an active clause.
     # Qualified explicit evidence can still be checked without opening it.
     put("extra","%import facts\nother : (nat -o nat) -> facts::p 20")
     active="%import facts\n%import extra\n%open facts\n"
     assert run(active+"%query all p _","--draw-answers")=="facts::p 10\n"
     run(active+"%open extra\n%query all p _","--draw-answers",reject="unresolved")
-    cert.write_text("%check (extra::other (x => x)) : facts::p 20")
-    run(active+"%query p 20","--verify-proof",cert)
+    for body in ("x", "add x 129"):
+        cert.write_text(f"%check (extra::other (x => {body})) : facts::p 20")
+        run(active+"%query p 20","--verify-proof",cert)
     cert.write_text("%import missing\n"+answer)
     run(rel,"--verify-proof",cert,reject="expected '%check'")
     # A transparent definition can conceal both the binder and result

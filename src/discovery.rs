@@ -36,7 +36,9 @@ fn fill(
     p: &mut Pool,
 ) -> Result<Option<String>, String> {
     match request {
-        Request::Synthesize(ty) => crate::synth::path(k, source, ty, depth, d, p, hint),
+        Request::Synthesize { ty, written } => {
+            crate::synth::path(k, source, (ty, written), depth, d, p, hint)
+        }
         Request::Contrapose(f) => {
             let term = refutation::derive(k, f)?;
             crate::synth::display(k, term).map(Some)
@@ -353,7 +355,7 @@ fn drive(
             let mut slot = 0;
             let attempt = request.follow(left, retain, |k, goal| match goal {
                 Obligation::Fill(source, request) => {
-                    let synthesis = matches!(request, Request::Synthesize(_));
+                    let synthesis = matches!(request, Request::Synthesize { .. });
                     requested |= synthesis;
                     d.progressive = synthesis && ordinary && !all && depth.is_none();
                     enabled = enabled
@@ -381,7 +383,7 @@ fn drive(
                         && d.pending == 0
                         && !d.incomplete
                     {
-                        if let Request::Synthesize(ty) = request {
+                        if let Request::Synthesize { ty, .. } = request {
                             hints.rejected(k, budget, source, hints::Demand::Fill(ty), slot);
                         }
                     }
@@ -770,7 +772,7 @@ impl Receiver<'_> {
                     start - k.available_steps(),
                     claims,
                     |k, source, request| {
-                        d.progressive = matches!(request, Request::Synthesize(_));
+                        d.progressive = matches!(request, Request::Synthesize { .. });
                         fill(k, source, request, (None, None), Depth::default(), d, p)
                     },
                 );

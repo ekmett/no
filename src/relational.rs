@@ -100,9 +100,11 @@ fn role(k: &mut Kernel, object: Id, family: Id) -> Result<Role, String> {
         let mut domain = Telescope::new(dom);
         if domain.next(k)?.is_some() {
             while domain.next(k)?.is_some() {}
-            // Predicate callbacks and unused explicit fields stay with
-            // first-order projection. Arrow premises need a derivation.
-            found |= vis == Binder::Arrow || (domain.ty != TYPE && !k.fixed_under(ty.ty, 0));
+            // A named product can require a proof even when the entire
+            // remainder is closed. A predicate returning type cannot.
+            found |= vis == Binder::Arrow
+                || (domain.ty != TYPE
+                    && (matches!(vis, Binder::Named(_)) || !k.fixed_under(ty.ty, 0)));
         }
     }
     Ok(match k.rigid_head(ty.ty) {
@@ -520,6 +522,7 @@ struct Frontier {
     type_cost: usize,
     needs_type: bool,
     callback: bool,
+    explicit_callback: bool,
     // Number of saved alternatives already proved empty. After any
     // backtracking, resume ordinary ordered iterative deepening.
     forced: Option<usize>,
@@ -1453,8 +1456,13 @@ fn drive<T>(
                             }
                         }
                         let scalar = braced && matches!(goal, NAT | INT);
-                        heads.uncertain |= scalar;
+                        // An independent scalar goal under a lambda admits
+                        // arithmetic around a checked body, even when that
+                        // body must consume linear inputs.
+                        heads.uncertain |=
+                            scalar || !locals.is_empty() && matches!(goal, NAT | INT);
                         search.callback |= braced && family == Family::Product;
+                        search.explicit_callback |= !braced && family == Family::Product;
                         todo.push(Work::Select(Goal {
                             term: goal,
                             scalar:scalar.then_some(0),
@@ -1839,12 +1847,18 @@ fn path_family<T>(
     Ok(found)
 }
 
+enum Handoff {
+    None,
+    Paid,
+    Explicit,
+}
+
 fn solve_family<T>(
     m: &mut Matcher<'_>,
     source: Candidates<'_>,
     goal: Id,
     unresolved: &mut bool,
-    needs_walk: &mut bool,
+    needs_walk: &mut Handoff,
     mut accept: impl FnMut(&mut Kernel, Id, Suggestion) -> Result<Option<T>, String>,
 ) -> Result<Option<T>, String> {
     let mut heads = Heads {
@@ -1867,7 +1881,7 @@ fn solve_family<T>(
         };
         let found = m.attempt(|m| resolve(m, &mut heads, goal, &mut pass, None, &mut accept))?;
         if pass.needs_type {
-            *needs_walk = true;
+            *needs_walk = Handoff::Paid;
             return Ok(None);
         }
         depth = pass.depth;
@@ -1877,7 +1891,11 @@ fn solve_family<T>(
         if !pass.truncated || depth == crate::lf::MAX_CHECK_DEPTH {
             // An ordinary proof attempt can exhaust the LF matcher
             // while a projected operand still admits a callback.
-            *needs_walk = pass.callback;
+            if pass.callback {
+                *needs_walk = Handoff::Paid;
+            } else if pass.explicit_callback {
+                *needs_walk = Handoff::Explicit;
+            }
             *unresolved |= pass.unresolved || pass.truncated || heads.uncertain;
             return Ok(None);
         }
@@ -2362,6 +2380,9 @@ pub(crate) struct Route {
     // remain incomplete even on a combined walk.
     lf_only: bool,
     partial: bool,
+    // A registered projected callback still needs LF at the exact
+    // selected coordinate, including on a scalar census.
+    callback: bool,
 }
 
 impl Route {
@@ -2381,7 +2402,7 @@ impl Route {
         if self.partial_projection() && (census || !can_resolve) {
             return Err("unresolved LF query coverage in decoded search".into());
         }
-        Ok(can_resolve && (!census || q.family_route.is_some()))
+        Ok(can_resolve && (!census || q.family_route.is_some() || self.callback))
     }
 }
 
@@ -2398,33 +2419,43 @@ pub(crate) fn paid(
 // the actual earlier fields. A free scalar or class slot is not a callback.
 pub(super) fn deferred_callback(
     k: &mut Kernel,
+    arg: crate::frontend::Argument,
     binder: Binder,
     domain: Id,
     body: Id,
 ) -> Result<bool, String> {
+    use crate::frontend::Argument;
     let head = k.whnf(domain)?;
-    Ok(binder == Binder::Implicit
-        && k.class_goal(domain)?.is_none()
-        && k.braced_premise(domain, body)?
-        && matches!(k.node(head), Pi(..)))
+    if !matches!(k.node(head), Pi(..)) || k.class_goal(domain)?.is_some() {
+        return Ok(false);
+    }
+    match (arg, binder) {
+        (Argument::Implicit(_), Binder::Implicit) => k.braced_premise(domain, body),
+        (Argument::Explicit(_), Binder::Named(_)) | (Argument::Premise(_), Binder::Arrow) => {
+            k.named_premise(domain, body)
+        }
+        _ => Ok(false),
+    }
 }
 
-// An independent braced callback suspends in a real operand slot even
+// An independent callback suspends in a real operand slot even
 // without a Pending node. Count that projection only on a combined walk
 // with the same visible declaration, full telescope and exact family.
 // This admits a trial; both engines must still finish every paid path.
+// Some(live) identifies a callback owner and whether its scalar guards
+// can still demand the callback.
 fn callback_owner(
     k: &mut Kernel,
     program: &Program,
     q: &Query,
     c: &crate::frontend::Clause,
     family: Id,
-) -> Result<bool, String> {
+) -> Result<Option<bool>, String> {
     use crate::frontend::{Argument, ProofRoute};
     let Some(owner) = c.constructor.as_deref() else {
-        return Ok(false);
+        return Ok(None);
     };
-    if !matches!(q.family_route, Some(ProofRoute::Mixed | ProofRoute::Open))
+    if q.family_route == Some(ProofRoute::Lf)
         || !q.setup.is_empty()
         || q.plans().is_some()
         || c.spine.is_empty()
@@ -2434,36 +2465,65 @@ fn callback_owner(
         || k.lookup(&c.name) != Ok(family)
         || program.incomplete_family(&c.name)
     {
-        return Ok(false);
+        return Ok(None);
     }
     let Ok(id) = k.lookup(owner) else {
-        return Ok(false);
+        return Ok(None);
     };
     if k.spelling(id) != Some(owner) {
-        return Ok(false);
+        return Ok(None);
     }
     let mut ty = k.constant_type(id);
     let mut covered = false;
+    let mut live = true;
     for arg in &c.spine {
         k.tick()?;
         let Pi(_, dom, body, binder) = k.node(ty) else {
-            return Ok(false);
+            return Ok(None);
         };
         match (binder, arg) {
-            (Binder::Implicit, Argument::Implicit(slot)) => {
+            (Binder::Implicit, Argument::Implicit(slot))
+            | (Binder::Named(_), Argument::Explicit(slot)) => {
                 if matches!(c.nodes.get(*slot), Some(Term::Free))
-                    && deferred_callback(k, binder, dom, body)?
+                    && deferred_callback(k, *arg, binder, dom, body)?
                 {
                     covered = true;
                 }
             }
-            (Binder::Named(_), Argument::Explicit(_))
-            | (Binder::Arrow, Argument::Premise(_) | Argument::Decide) => (),
-            _ => return Ok(false),
+            (Binder::Arrow, Argument::Premise(slot)) => {
+                if matches!(c.nodes.get(*slot), Some(Term::Pending)) {
+                    k.charge(c.body.len());
+                    k.check_budget()?;
+                    if !c.body.contains(slot) {
+                        return Ok(None);
+                    }
+                    covered |= deferred_callback(k, *arg, binder, dom, body)?;
+                }
+            }
+            (Binder::Arrow, Argument::Decide) => {
+                // Direct census already executes that scalar guard.
+                // A closed false primitive has no callback to request.
+                // Named alternatives retain a Premise slot instead.
+                if q.family_route.is_none()
+                    && k.fixed_under(dom, 0)
+                    && k.rigid_head(dom).is_some_and(|h| {
+                        k.comparison_head(h)
+                            && k.spelling(h)
+                                .is_some_and(|name| !program.shared_decision(name))
+                    })
+                {
+                    k.tick()?;
+                    if matches!(k.decide(dom), Ok(false)) {
+                        live = false;
+                    }
+                    k.check_budget()?;
+                }
+            }
+            _ => return Ok(None),
         }
         ty = body;
     }
-    Ok(covered && k.rigid_head(ty) == Some(family))
+    Ok((covered && k.rigid_head(ty) == Some(family)).then_some(live))
 }
 
 fn route(
@@ -2571,29 +2631,38 @@ fn route(
                 }
                 let owner = k.spelling(id).map(str::to_owned);
                 let owner = owner.as_deref();
-                let seen = pending.get_or_insert_with(HashSet::new);
-                if !seen.contains(&owner) {
+                let seen = pending.get_or_insert_with(HashMap::new);
+                if !seen.contains_key(&owner) {
                     for c in clauses.by_ref() {
                         k.charge(1 + c.head.len() + c.body.len());
                         k.check_budget()?;
-                        if !c
+                        let suspended = c
                             .head
                             .iter()
                             .chain(&c.body)
-                            .any(|&i| matches!(c.nodes[i], Term::Pending))
-                            && !callback_owner(k, program, q, c, family)?
-                        {
-                            continue;
-                        }
+                            .any(|&i| matches!(c.nodes[i], Term::Pending));
+                        let callback = if suspended && q.family_route.is_some() {
+                            false
+                        } else {
+                            match callback_owner(k, program, q, c, family)? {
+                                Some(live) => live,
+                                None if suspended => false,
+                                None => continue,
+                            }
+                        };
                         let candidate = c.constructor.as_deref();
-                        seen.insert(candidate);
+                        seen.insert(candidate, callback);
                         if candidate == owner {
                             break;
                         }
                     }
-                    if !seen.contains(&owner) {
-                        route.lf_only = true;
-                    }
+                }
+                // A registered callback on a different, rigidly
+                // excluded owner does not activate the LF arm.
+                if let Some(&callback) = seen.get(&owner) {
+                    route.callback |= callback;
+                } else {
+                    route.lf_only = true;
                 }
             }
             if route.active && route.partial {
@@ -2834,7 +2903,7 @@ pub(crate) fn answer_with(
             }
         }
     }
-    let mut needs_walk = false;
+    let mut needs_walk = Handoff::None;
     let result = if incomplete {
         String::new()
     } else {
@@ -2923,8 +2992,17 @@ pub(crate) fn answer_with(
             Ok(candidate.unwrap_or_default())
         })?
     };
-    if needs_walk {
-        return Ok(Resolution::Walk(None));
+    match needs_walk {
+        Handoff::Paid => return Ok(Resolution::Walk(None)),
+        Handoff::Explicit if projected() => {
+            // A product inside an LF-only derivation is not itself
+            // evidence of a pending projected operand.
+            let next = paid(k, program, q, left)?;
+            if next.callback || (inherited.is_some() && !next.lf_only) {
+                return Ok(Resolution::Walk(Some(next)));
+            }
+        }
+        _ => (),
     }
     incomplete |= route.partial_projection();
     if let Some((d, _)) = draw {

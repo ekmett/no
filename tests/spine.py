@@ -1437,6 +1437,14 @@ with tempfile.TemporaryDirectory() as tmp:
     # type yield partial applications, each with its own exact graph.
     plan_for(families + "k : (0 n : nat) -> p 3 -o q 0\n%synth use : p 3 -o q 0")
     choices = [encode(body) for body in ("k 0", "k 3")]
+    # Rust offers both exact applications, alongside expanded terms.
+    # Compare graphs directly so neither solver's traversal order matters.
+    rows = run(no, "--bit-depth", "4", source).splitlines()
+    assert "unresolved" in rows
+    graphs = [run(no, "--proof-graph", "--range", "--bits", row.split()[0], source)
+              for row in rows if ") use = " in row]
+    for graph, _ in choices:
+        assert graphs.count(graph) == 1
     check_openings(choices)
     for graph, row in choices:
         readback(row, relative=True, expected_graph=graph)

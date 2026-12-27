@@ -137,15 +137,27 @@ impl Search<'_> {
         } else {
             self.k.whnf(ty)?
         };
-        // Even a successful scalar proposal does not exhaust the possible
-        // literal arguments. Keep the actual witnesses on their paths.
-        if matches!(goal, super::NAT | super::INT)
-            && matches!(stack.last(), Some(Frame::Argument(ArgumentGoal {
-                consumer: Consumer::Apply(plan, _), ..
-            })) if plan.current().is_some_and(|need| matches!(need.argument, super::Argument::Braced)))
-        {
-            if let Some((d, _)) = &mut self.address {
-                d.unresolved();
+        // A scalar body can use a linear input and still vary, for
+        // example by adding a fresh literal to the result. Dependent
+        // fields still follow the checked application constraints.
+        if matches!(goal, super::NAT | super::INT) {
+            let open = match stack.last() {
+                Some(Frame::Close(_)) => true,
+                Some(Frame::Argument(ArgumentGoal {
+                    consumer: Consumer::Apply(plan, _),
+                    ..
+                })) => plan.current().is_some_and(|need| {
+                    matches!(
+                        need.argument,
+                        super::Argument::Braced | super::Argument::Search
+                    )
+                }),
+                _ => false,
+            };
+            if open {
+                if let Some((d, _)) = &mut self.address {
+                    d.unresolved();
+                }
             }
         }
         let mut atoms = Self::values(self.k, &self.grades, self.source.objects);
@@ -169,6 +181,13 @@ impl Search<'_> {
                 &atoms,
                 if short { 0 } else { depth },
                 stack.is_empty(),
+                matches!(
+                    stack.last(),
+                    Some(Frame::Argument(ArgumentGoal {
+                        consumer: Consumer::Apply(..),
+                        ..
+                    }))
+                ),
             )?;
             let regular = choices.len();
             if !matches!(introduction, Some(Intro::Lambda(..))) {
@@ -395,6 +414,20 @@ impl Search<'_> {
         let Some(need) = plan.current() else {
             if self.duplicate(Target(goal), &plan)? {
                 return Ok(Step::Return(None));
+            }
+            if plan.needs.is_empty() && matches!(self.k.node(plan.head), App(..)) {
+                let mut open = false;
+                let accepted = Target(goal).observed(
+                    self,
+                    plan.head,
+                    Some(crate::lf::Observation::Scalar(&mut open)),
+                )?;
+                if open && accepted.is_some() {
+                    if let Some((d, _)) = &mut self.address {
+                        d.unresolved()
+                    }
+                }
+                return Ok(Step::Return(accepted.map(|_| plan.head)));
             }
             return self.finish(goal, plan.head);
         };

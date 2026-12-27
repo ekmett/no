@@ -256,10 +256,25 @@ with tempfile.TemporaryDirectory() as d:
     verify(applied,run(applied,"--proof"))
     # Search incompleteness does not affect checking a supplied solution.
     ho="p : nat -> type\nok : p 1\nother : (nat -o nat) -> p 2\n%query p "
-    verify(ho+"2","%check (other (x => x)) : p 2")
+    # The identity is only one possible live callback. A literal in
+    # arithmetic can vary even though the input must be spent once.
+    for body in ("x", "add x 129", "mul x 0"):
+        verify(ho+"2", f"%check (other (x => {body})) : p 2")
+    verify(ho+"2", "%check other (x => 129) : p 2", reject=True)
     verify(ho+"2",run(ho+"2","--proof"))
     verify(ho+"1",run(ho+"1","--draw-answers","--proof"))
     run(ho+"_","--draw-answers","--proof",reject=True)
+    assert "unresolved" in run(ho+"_","--draw-answers","--proof-graph",reject=True)
+
+    # A later call can rule out the identity. Supplied arithmetic still
+    # checks when the bounded producer leaves this continuation open.
+    later = "p : nat -> type\nhit : p 1\n%synth f : nat -o nat\n%query p (f 1)"
+    verify(later, run(later,"--proof"))
+    zero = later.replace("hit : p 1", "hit : p 0")
+    verify(zero, "f = i => mul i 0\n%check hit : p (f 1)")
+    verify(zero, "f = i => i\n%check hit : p (f 1)", reject=True)
+    assert "unresolved" in run(zero, "--bit-depth", "8")
+    assert "unresolved" in run(zero, "--draw-answers", reject=True)
     assert run("one = 1\n%rule a : p one\n%query p 1").strip()=="no_answer"
     collision="pair : nat -> int -> type\nzero : pair 0 0\n%query pair (X+0) (int_add X 0)"
     words=run(collision,"--proof")

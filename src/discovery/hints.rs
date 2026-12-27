@@ -483,7 +483,7 @@ mod tests {
         ] {
             let mut slot = 0;
             request.follow(&mut left, false, |k, goal| {
-                let Obligation::Fill(src, Request::Synthesize(ty)) = goal else {
+                let Obligation::Fill(src, Request::Synthesize { ty, .. }) = goal else {
                     panic!()
                 };
                 assert!(hints.contiguous(slot, src.objects.len()));
@@ -543,7 +543,7 @@ mod tests {
         let mut hints = Hints::default();
         let mut first = true;
         request.follow(&mut left, false, |k, goal| {
-            let Obligation::Fill(src, Request::Synthesize(ty)) = goal else {
+            let Obligation::Fill(src, Request::Synthesize { ty, .. }) = goal else {
                 panic!()
             };
             if first {
@@ -608,7 +608,7 @@ mod tests {
             let mut left = request.remaining() / 2;
             let mut hints = Hints::default();
             request.follow(&mut left, false, |k, goal| {
-                let Obligation::Fill(src, Request::Synthesize(ty)) = goal else {
+                let Obligation::Fill(src, Request::Synthesize { ty, .. }) = goal else {
                     panic!()
                 };
                 if hints.base.is_none() {

@@ -1241,6 +1241,25 @@ Each value contributes one literal choice. Two different proofs at
 that value still have separate paths. A new literal can subdivide a
 previously forced address.
 
+An application can also take a natural literal written in the current
+`%synth` goal. Search visits applications and function types from left
+to right and appends new values below `2^256` after the earlier facts.
+This contribution comes from the written goal before inference or
+reduction. It can supply an operand but cannot fill an entire numeral
+binding. For example, both short applications here are possible.
+
+```no
+p : nat -> type
+q : nat -> type
+k : (0 n : nat) -> p 3 -o q 0
+%synth use : p 3 -o q 0
+```
+
+`--bit-depth 4` reaches `k 3`, `k 0` and their lambda expansions.
+Each has its own proof graph. An independent numeric input like
+`n` also permits values outside this inventory, so enumeration
+reports `unresolved` alongside the checked results.
+
 An indexed eliminator can also supply a premise. Search applies a
 visible constant to an available local input and an erased family.
 It forms the family by abstracting a local index from a first-order
@@ -1536,8 +1555,14 @@ The comparison supplies `0`, `1` and `2`. Each index admits both
 `i => i` and `i => x` because the callback is erased. At index `2`
 one proof is `lift {2} {i => x} decide`. Each callback uses the
 same search budget and takes its own part of the address.
-A checked answer can still be followed by `unresolved`, for example
-when another search path could not determine the index.
+The same search can fill independent explicit arguments such as
+`(f : u -o u)` or `(u -o u)` at their declared grades.
+
+A fixed index need not bound the callback body. Even a linear
+`nat -o nat` argument admits both `i => i` and `i => add i 129`.
+Each uses the input once. Search can report a checked answer and
+`unresolved` together when more arithmetic terms are possible,
+so `--draw-answers` declines a complete census in that case.
 
 For a free scalar argument such as `{0 i : nat}`, both `%synth` and
 typed queries can try visible names and natural literals from the

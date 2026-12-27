@@ -629,7 +629,7 @@ pub(super) fn run(
             let b = Binding {
                 name: name.clone(),
                 ty,
-                request: Request::Synthesize(ty),
+                request: Request::Synthesize { ty, written: raw },
                 line,
             };
             let term = proof.assignment(&mut k, &name, ty, b.request)?;

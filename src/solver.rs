@@ -2095,7 +2095,11 @@ impl State {
                     }
                 }
                 Argument::Premise(x) => {
-                    s.push_str(&self.evidence(index, x, p, child, prog, callbacks)?)
+                    if let Some(text) = callbacks.and_then(|fields| fields.get(&x)) {
+                        s.push_str(text)
+                    } else {
+                        s.push_str(&self.evidence(index, x, p, child, prog, callbacks)?)
+                    }
                 }
                 Argument::Decide => s.push_str("decide"),
             }
@@ -2303,12 +2307,13 @@ impl State {
         // of a constructor. Every argument needed by evidence must close.
         for instance in &self.proofs {
             for arg in &instance.args {
-                if let Argument::Explicit(x) | Argument::Implicit(x) = *arg {
-                    if !matches!(arg, Argument::Implicit(_))
-                        || !callbacks.is_some_and(|fields| fields.contains_key(&x))
-                    {
-                        work.push(x);
-                    }
+                let x = match *arg {
+                    Argument::Explicit(x) | Argument::Implicit(x) => x,
+                    Argument::Premise(x) if matches!(self.heap[x], Term::Pending) => x,
+                    _ => continue,
+                };
+                if !callbacks.is_some_and(|fields| fields.contains_key(&x)) {
+                    work.push(x);
                 }
             }
         }
@@ -4269,6 +4274,13 @@ fn drive(
                                 continue;
                             }
                             return Err(reason);
+                        }
+                    }
+                    if let (Some(Goal::Run(id)), Output::Projected(k, _)) = (job, &mut output) {
+                        if matches!(s.heap[id], Term::Pending)
+                            && s.pending_callback(id, k, query, budget)?
+                        {
+                            continue;
                         }
                     }
                     if let Some(g) = job {

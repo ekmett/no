@@ -43,7 +43,7 @@ pub use modules::{CheckedImports, ImportFailure, Modules};
 // or without search code linked. Neither source nor proof can opt in.
 #[derive(Clone, Copy)]
 pub enum Request {
-    Synthesize(Id),
+    Synthesize { ty: Id, written: Id },
     Contrapose(Contraposition),
     Find { body: Id, bound: usize },
 }
@@ -1361,6 +1361,11 @@ impl Parser {
         Ok(format!("%data {}", name))
     }
     fn signature(&mut self, k: &mut Kernel) -> Result<Id, String> {
+        self.signature_site(k).map(|(ty, _)| ty)
+    }
+    // Keep the syntax before generalization and implicit insertion.
+    // It can supply literal operands only after the full goal checks.
+    fn signature_site(&mut self, k: &mut Kernel) -> Result<(Id, Id), String> {
         // A leading {X Y} -> fixes the order of erased implicit
         // parameters. Elaborate their domains from occurrences in the
         // signature, just as for free uppercase names.
@@ -1392,7 +1397,7 @@ impl Parser {
         let free = self.free.take().unwrap();
         let t = raw?;
         if free.is_empty() {
-            return self.elaborate(k, t, None);
+            return Ok((self.elaborate(k, t, None)?, t));
         }
         let (ty, inferred) = crate::elab::generalize(
             k,
@@ -1404,7 +1409,7 @@ impl Parser {
             &self.bindings,
         )?;
         self.inferred = inferred;
-        Ok(ty)
+        Ok((ty, t))
     }
     fn elaborate(&self, k: &mut Kernel, t: Id, expected: Option<Id>) -> Result<Id, String> {
         self.elaborate_with_kind(k, t, expected).map(|(v, _)| v)
@@ -1690,7 +1695,7 @@ impl Parser {
                 goal.validate(k, term)?;
                 format!("%contra {} = {}", name, text)
             }
-            Request::Synthesize(_) => format!("%synth {} = {}", name, text),
+            Request::Synthesize { .. } => format!("%synth {} = {}", name, text),
             Request::Find { bound, .. } => {
                 let Node::Counter(n, _) = k.node(term) else {
                     return Err("expected a counterexample".to_string());
@@ -1763,10 +1768,10 @@ impl Parser {
                 }
                 _ => {
                     self.expect(":")?;
-                    let ty = self.signature(k)?;
+                    let (ty, written) = self.signature_site(k)?;
                     self.expect(".")?;
                     k.check_closed(ty, TYPE, false)?;
-                    (ty, Request::Synthesize(ty))
+                    (ty, Request::Synthesize { ty, written })
                 }
             };
             let b = Binding {
@@ -2852,7 +2857,7 @@ impl Certificate<'_> {
         };
         if let Some(g) = &mut self.graph {
             let kind = match request {
-                Request::Synthesize(_) => format!("bind {name}"),
+                Request::Synthesize { .. } => format!("bind {name}"),
                 Request::Find { bound, .. } => format!("find {name} {bound}"),
                 Request::Contrapose(c) => format!("contra {name} {}", g.root(k, c.forward)?),
             };

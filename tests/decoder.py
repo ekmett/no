@@ -505,8 +505,11 @@ computed : choice X (hue_ind motive X methods) 1
         else:
             assert rows == complete
     assert "budget_exhausted" in run(linked, "--draw-answers", "--steps", "1", error=True)
-    for src in ["token : type\n" + family + hidden,
-                erased.replace("x : token", "x : nat"), erased.replace("x : token", "x : token -o token")]:
+    # The erased function admits the identity and both constant functions.
+    product = erased.replace("x : token", "x : token -o token")
+    assert sorted(run(product)) == ["p 1", "p 2", "p 2", "p 2"]
+    assert classes(product)[1]["p 2"][0] == 3
+    for src in ["token : type\n" + family + hidden, erased.replace("x : token", "x : nat")]:
         assert run(src) == ["p 1", "unresolved"]
         assert "unresolved" in run(src, "--draw-answers", error=True)
     # X must have one LF type. Each proof still gets its own interval
@@ -1129,13 +1132,16 @@ valid : ask 7
     signed="z : type = int\nf : (nat -o nat) -> nat\np : z -> nat -> type\nok : p -1 0\n"
     for blocked, callback in [("(nat -o nat) -> p 0 1", True),
                               ("p 0 (f (x => x))", False),
-                              ("(0 h : nat -o nat) -> p 0 1", False)]:
+                              ("(0 h : nat -o nat) -> p 0 1", True)]:
         query=signed+f"later : {blocked}\n%query all p "
         rows = run(query + "_ _")
         if callback:
-            # The callback admits the identity. Recursive calls through
-            # f may outlive the budget after both answers were checked.
-            assert sorted(rows[:-1]) == ["p (-1) 0", "p 0 1"]
+            # Erasure also permits dropping the argument, so the named
+            # callback can have additional proofs of the same result.
+            assert rows[:-1].count("p (-1) 0") == 1
+            assert {r.replace("(of_nat 0)", "0") for r in rows[:-1]} == {"p (-1) 0", "p 0 1"}
+            if blocked.startswith("(nat"):
+                assert rows[:-1].count("p 0 1") == 1
             assert rows[-1] in ("unresolved", "budget_exhausted")
         else:
             assert rows == ["p (-1) 0", "unresolved"]
@@ -1143,6 +1149,7 @@ valid : ask 7
         assert run(query+"(-1) _","--draw-answers")==["p (-1) 0"]
     dead=signed+"later : (nat -o nat) -> lt 1 0 -> p 0 1\n%query all p _ _"
     assert run(dead,"--draw-answers")==["p (-1) 0"]
+    assert "budget_exhausted" in run(dead,"--steps","1","--draw-answers",error=True)
     # The same seed permutes the same support, even when masses, path
     # discovery order and available checkpoints differ.
     single=source.replace("query all","query")
@@ -1929,6 +1936,8 @@ later : (0 x y : int) ->
         proof = Path(directory) / "caller.proof"
         checker = Path(sys.argv[2]).resolve() if len(sys.argv) > 2 else binary
         rows = run(src, *flags, "--bit-depth", str(address_depth))
+        if allow_cutoffs and rows[-1] == "unresolved":
+            rows.pop()
         spans = sorted((l, r) for _, l, r, _ in map(bounded, rows))
         assert all(r <= l for (_, r), (l, _) in zip(spans, spans[1:]))
         reached = {}
@@ -2294,7 +2303,7 @@ via : branch -> leaf -> alias h
         # Projecting a scalar answer must retain the callback choices.
         # Each supplied certificate establishes one answer, so replay
         # whole-file addresses against the single-answer source.
-        def callbacks(sig, choices, fill="", ground=False, indices=range(3)):
+        def callbacks(sig, choices, fill="", ground=False, indices=range(3), extra=()):
             prefix = fill+"\n" if fill else ""
             src = sig+"%query token "+("2" if ground else "_")
             file.write_text(src)
@@ -2307,10 +2316,16 @@ via : branch -> leaf -> alias h
                 for rule, body in choices:
                     term = f"{rule} {{{n}}} {{i => {body}}} decide"
                     expected.append((f"token {n}", checked(prefix+f"%check {term} : token {n}")))
+            for n, term in extra:
+                expected.append((f"token {n}", checked(prefix+f"%check {term} : token {n}")))
             assert len({g for _,g in expected}) == len(expected)
             assert (run(src)[0], tuple(run(src, "--proof-graph"))) in expected
             all_src = src.replace("%query ", "%query all ")
             assert Counter(a for a in run(all_src) if a != "unresolved") == Counter(a for a,_ in expected)
+            if extra and not fill:
+                lines = run(all_src, "--witness")
+                file.write_text(src)
+                assert sorted((a, checked(term.strip())) for a,term in zip(lines[::2],lines[1::2])) == sorted(expected)
             for mode in [("--bit-depth", "16"), ("--draw", "--seed", "7")]:
                 rows = run(all_src, *mode)
                 assert not any("exhausted" in row for row in rows)
@@ -2386,13 +2401,46 @@ via : branch -> leaf -> alias h
         _, counts, _ = classes(scalar + ask)
         assert {k:n for k,(n,_) in counts.items()} == {f"token {i}":2 for i in range(3)}
 
-        # A different owner with an explicit callback can also prove 3.
-        # It must contribute its own answers or prevent a full census.
-        extra = scalar + "other : (cb : u -o u) -> lt I 4 -> token I\n" + ask
-        if "unresolved" in run(extra):
-            assert "unresolved" in run(extra, "--draw-answers", error=True)
-        else:
-            assert set(run(extra, "--draw-answers")) == {f"token {i}" for i in range(4)}
+        # Six original proofs plus four through the explicit field.
+        # The live argument must use i even though the braced one may drop it.
+        extra = scalar + "other : (cb : u -o u) -> lt I 4 -> token I\n"
+        others = [(i, f"other {{{i}}} (i => i) decide") for i in range(4)]
+        callbacks(extra, [("lift","i"), ("lift","x")], extra=others)
+        _, counts, _ = classes(extra + ask)
+        assert {k:n for k,(n,_) in counts.items()} == {f"token {i}":3 if i < 3 else 1 for i in range(4)}
+        # An anonymous premise keeps its own proof slot after the
+        # dictionary. A missing dictionary cannot be guessed as evidence.
+        gate = header + "w : type\nout : w\n%class action t where\n  invoke : t -> w\n"
+        inst = "%instance action u where\n  invoke x = out\n"
+        rule = "other : {0 n : nat}, [action u]. (u -o u) -> lt n 4 -> token n\n"
+        callbacks(gate + inst + rule, [], extra=others)
+        callbacks(gate + inst + rule + "%synth pick : u\n", [], "pick = x", extra=others)
+        assert run(gate + rule + ask) == ["no_answer"]
+
+        # Supplied evidence and a local assumption can establish a
+        # false comparison, even when the primitive decision cannot.
+        via = "via : (u -o u) -> lt 1 0 -> token 7\n"
+        calls(header + "tick : lt 1 0\n" + via, "token 7", ["via (i => i) tick"], "")
+        local_proof = via + "launch : (lt 1 0 -> token 7) -> token 8\n"
+        calls(header + local_proof, "token 8",
+              ["launch (via (i => i))", "launch (h => via (i => i) h)"], "")
+        assert "unresolved" in run(extra + "magic : {0 t : type} -> t\n" + ask,
+                                   "--draw-answers", error=True)
+
+        # A finite index does not bound the body, including through
+        # aliases, erasure and a linear input spent on a sibling.
+        def scalar_body(sig, binder, rhs):
+            src = sig + f"other : {binder} lt I 2 -> token I\n"
+            proof.write_text(f"%check other {{1}} {rhs} decide : token 1\n")
+            run(src+"%query token _", "--verify-proof", proof)
+            answers = run(src+ask)
+            assert answers[-1] == "unresolved" and sorted(answers[:-1]) == ["token 0", "token 1"]
+            assert "unresolved" in run(src+ask, "--draw-answers", error=True)
+
+        scalar_body(header+"n : type = nat\n", "(n -o n) ->", "(i => add i 129)")
+        scalar_body(header, "{0 f : int -o int}.", "{i => -129}")
+        operand = header+"v : type\nn : nat\nmk : u -o nat -> v\n"
+        scalar_body(operand, "(u -o v) ->", "(i => mk i 129)")
 
         # A free natural in another constructor still has no finite
         # enumeration. Absence of a visible callback body stays open.

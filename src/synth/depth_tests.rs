@@ -520,6 +520,10 @@ fn graph_rows(src: &str, depth: Depth) -> Result<(HashSet<String>, usize), Strin
     let mut graphs = HashSet::new();
     let mut open = 0;
     for row in rows.split_inclusive('\n') {
+        if row.trim() == "unresolved" {
+            open += 1;
+            continue;
+        }
         let (bits, range) = row.split_once(" [").expect("expected a bounded interval");
         let (_, proof) = range.split_once(") ").expect("expected a branch outcome");
         assert_eq!(
@@ -1225,5 +1229,110 @@ fn literal_support_respects_the_checked_prefix() -> Result<(), String> {
         Ok(None)
     })?;
     assert_eq!(atoms, ["37", "41"]);
+    Ok(())
+}
+
+#[test]
+fn written_numbers_supply_operands_in_both_search_forms() -> Result<(), String> {
+    let src = "p : nat -> type\nq : nat -> type\nk : (0 n : nat) -> p 3 -o q 0\n%synth chosen : p 3 -o q 0";
+    let forms = ["k 3", "k 0", "x => k 3 x", "x => k 0 x"];
+    let expected = forms
+        .iter()
+        .map(|term| checked(src, term))
+        .collect::<Result<HashSet<_>, _>>()?;
+    for d in [Depth(0), Depth(1)] {
+        let (got, open) = graph_rows(src, d)?;
+        assert_eq!(got, expected);
+        assert!(open > 0);
+        // A dependent field is determined by the input type.
+        let pinned = src.replace("p 3 -o q 0\n", "p n -o q 0\n");
+        let (got, open) = graph_rows(&pinned, d)?;
+        assert_eq!(
+            got,
+            HashSet::from([checked(&pinned, "k 3")?, checked(&pinned, "x => k 3 x")?])
+        );
+        assert_eq!(open, 0);
+    }
+    // A prior argument instantiates the domain of the numeric slot.
+    let late = "tag : type -> type\nhi : tag nat\nq : nat -> type\n\
+        k : {0 a : type}. tag a -> (0 n : a) -> q 37\n%synth chosen : q 37";
+    assert_eq!(
+        graphs(late, Depth(0))?,
+        HashSet::from([checked(late, "k hi 37")?])
+    );
+    // The shadowing local must be spent. Arithmetic can still
+    // introduce arbitrary literals while passing that input once.
+    let linear = "q : nat -> type\ni : nat\nk : nat -o q 3\n%synth chosen : (1 i : nat) -> q 3";
+    let extra = checked(linear, "x => k (add x 129)")?;
+    for d in [Depth(0), Depth(1)] {
+        let (got, open) = graph_rows(linear, d)?;
+        assert_eq!(
+            got,
+            HashSet::from([checked(linear, "k")?, checked(linear, "x => k x")?])
+        );
+        assert!(!got.contains(&extra));
+        assert!(open > 0);
+    }
+    Ok(())
+}
+
+#[test]
+fn written_numbers_do_not_come_from_inference_or_reduction() -> Result<(), String> {
+    let prefix = "p : nat -> type\nq : nat -> type\n";
+    for (sig, term) in [
+        (
+            "shape : type = p 9\nx : shape\nr : {0 n : nat}. p n -> type\n\
+           k : nat -> r x\n%synth chosen : r x",
+            "k 9",
+        ),
+        (
+            "k : nat -> q 37\n%synth chosen : q (let x : nat = 37 in x)",
+            "k 37",
+        ),
+        (
+            "digit : nat -> type = x => nat\n%synth chosen : digit 37",
+            "37",
+        ),
+        (
+            "out : type\nk : nat -> out\n%synth chosen : out\nlater : p 37",
+            "k 37",
+        ),
+    ] {
+        let src = format!("{prefix}{sig}");
+        checked(&src, term)?;
+        let report = decode(&src, Depth(1), Mode::Tree(4), true, crate::DEFAULT_STEPS)?;
+        assert!(
+            report
+                .lines()
+                .all(|line| line == "no_answer" || line.ends_with("unresolved")),
+            "{src}: {report}"
+        );
+    }
+    let src = format!("{prefix}k : nat -> q 38\n%synth chosen : q (add 37 1)");
+    assert_eq!(
+        graphs(&src, Depth(1))?,
+        HashSet::from([checked(&src, "k 37")?, checked(&src, "k 1")?])
+    );
+    Ok(())
+}
+
+#[test]
+fn operand_numbers_append_to_distinct_prior_values() -> Result<(), String> {
+    let src = "p : nat -> type\nq : nat -> type\nprev : p 8\nalso : p 8\nagain : p 3\n\
+        k : nat -> q (add 3 0)\n%synth chosen : q (add 3 0)";
+    for d in [Depth(0), Depth(1)] {
+        let reached = graphs(src, d)?;
+        assert_eq!(reached.len(), 3);
+        let rows = decode(src, d, Mode::Tree(8), true, crate::DEFAULT_STEPS)?;
+        let mut ordered = rows
+            .lines()
+            .filter_map(|row| row.split_once(") chosen = "))
+            .collect::<Vec<_>>();
+        ordered.sort_by_key(|&(prefix, _)| prefix);
+        assert_eq!(
+            ordered.into_iter().map(|(_, rhs)| rhs).collect::<Vec<_>>(),
+            ["k 8", "k 3", "k 0"]
+        );
+    }
     Ok(())
 }

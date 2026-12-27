@@ -175,29 +175,32 @@ impl State {
             pay(left, 1)?;
             for (field, &arg) in instance.args.iter().enumerate() {
                 pay(left, 1)?;
-                let (Argument::Explicit(slot) | Argument::Implicit(slot)) = arg else {
-                    continue;
+                let slot = match arg {
+                    Argument::Explicit(i) | Argument::Implicit(i) => i,
+                    Argument::Premise(i) if matches!(self.heap[i], Term::Pending) => i,
+                    _ => continue,
                 };
                 let wire = self.root(slot, left)?;
-                if matches!(self.heap[wire], Term::Free) {
-                    let mut step = split_facts(k, left, |k| {
-                        Ok(
-                            crate::relational::erased_facts(k, prog, q, &instance.name, field)?
-                                .map(|arms| Choice::Evidence {
-                                    wire,
-                                    rules: arms.rules,
-                                    pending: (!arms.pending.is_empty())
-                                        .then(|| arms.pending.into()),
-                                    depth: 1,
-                                }),
-                        )
-                    })?;
-                    // A still-free brace may require a function value.
+                if matches!(self.heap[wire], Term::Free) || matches!(arg, Argument::Premise(_)) {
+                    let mut step = if matches!(arg, Argument::Premise(_)) {
+                        Step::Wait
+                    } else {
+                        split_facts(k, left, |k| {
+                            Ok(
+                                crate::relational::erased_facts(k, prog, q, &instance.name, field)?
+                                    .map(|arms| Choice::Evidence {
+                                        wire,
+                                        rules: arms.rules,
+                                        pending: (!arms.pending.is_empty())
+                                            .then(|| arms.pending.into()),
+                                        depth: 1,
+                                    }),
+                            )
+                        })?
+                    };
+                    // A still-free operand may require a function value.
                     // Finish every ordinary split before trying those slots.
-                    if matches!(step, Step::Wait)
-                        && wire == slot
-                        && matches!(arg, Argument::Implicit(_))
-                    {
+                    if matches!(step, Step::Wait) && wire == slot {
                         if let Some(fields) = pending.as_deref_mut() {
                             if fields.insert(slot, String::new()).is_none() {
                                 continue;

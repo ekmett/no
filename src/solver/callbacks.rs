@@ -8,7 +8,60 @@ use std::collections::BTreeMap;
 
 pub(super) type Callbacks = BTreeMap<Id, String>;
 
+fn slot(arg: Argument) -> Option<Id> {
+    match arg {
+        Argument::Implicit(x) | Argument::Explicit(x) | Argument::Premise(x) => Some(x),
+        Argument::Decide => None,
+    }
+}
+
 impl State {
+    // Projecting an anonymous product premise leaves a Pending goal.
+    // Only the exact proof slot of a checked independent product can
+    // wait for LF instead of remaining on the scalar constraint queue.
+    pub(super) fn pending_callback(
+        &self,
+        id: Id,
+        k: &mut Kernel,
+        q: &Query,
+        left: &mut usize,
+    ) -> Result<bool, String> {
+        let mut found = false;
+        k.trial(left, |k| {
+            for proof in self.proofs.iter().rev() {
+                k.charge(1 + proof.args.len());
+                k.check_budget()?;
+                let Some(pos) = proof
+                    .args
+                    .iter()
+                    .position(|a| matches!(a, Argument::Premise(i) if *i == id))
+                else {
+                    continue;
+                };
+                let Ok(owner) = k.lookup(&proof.name) else {
+                    break;
+                };
+                if !q.in_scope(&proof.name) || k.spelling(owner) != Some(&proof.name) {
+                    break;
+                }
+                let mut ty = k.constant_type(owner);
+                for (i, &arg) in proof.args[..=pos].iter().enumerate() {
+                    k.tick()?;
+                    let Node::Pi(_, dom, body, vis) = k.node(ty) else {
+                        break;
+                    };
+                    if i == pos {
+                        found = crate::relational::deferred_callback(k, arg, vis, dom, body)?;
+                    }
+                    ty = body;
+                }
+                break;
+            }
+            Ok(String::new())
+        })?;
+        Ok(found)
+    }
+
     pub(super) fn fill_callbacks(
         &self,
         (k, objects): (&mut Kernel, &[Id]),
@@ -29,9 +82,11 @@ impl State {
             for instance in &self.proofs {
                 k.charge(1 + instance.args.len());
                 k.check_budget()?;
-                let Some(last) = instance.args.iter().rposition(
-                    |arg| matches!(arg, Argument::Implicit(i) if fields.contains_key(i)),
-                ) else {
+                let Some(last) = instance
+                    .args
+                    .iter()
+                    .rposition(|&arg| slot(arg).is_some_and(|i| fields.contains_key(&i)))
+                else {
                     continue;
                 };
                 let owner = k.lookup(&instance.name)?;
@@ -45,16 +100,20 @@ impl State {
                     let Node::Pi(grade, dom, body, vis) = k.node(head) else {
                         return Err("missing projected argument domain".into());
                     };
-                    if let Argument::Implicit(i) = arg {
+                    if let Some(i) = slot(arg) {
                         if let Some(slot) = fields.get_mut(&i) {
-                            if !crate::relational::deferred_callback(k, vis, dom, body)? {
+                            if !crate::relational::deferred_callback(k, arg, vis, dom, body)? {
                                 return Err("unsupported projected argument".into());
                             }
                             let Some(text) = crate::synth::callback(k, source, dom, grade, d, p)?
                             else {
                                 return Ok(String::new());
                             };
-                            *slot = text;
+                            *slot = if matches!(arg, Argument::Implicit(_)) {
+                                text
+                            } else {
+                                format!("({text})")
+                            };
                             filled += 1;
                         }
                     }

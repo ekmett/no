@@ -1461,7 +1461,18 @@ run(exists.replace("pb : pred_p b", "pa : pred_p a"),"unresolved")
 # A motive can depend on its argument and on erased outer parameters.
 # The direct family and its reindexing leave identical resources.
 package = (examples/"fold-package.no").read_text()
-assert run(package, flags=("--proof",)) == run(package, flags=("--proof","--bit-depth","8"))
+# A constant motive can use an index from the goal. A later check
+# can require either the original dependent motive or this new proof.
+ty = package.split("%synth suspend : ")[1].strip()
+with tempfile.TemporaryDirectory() as d:
+    cert = Path(d) / "package.proof"
+    for body in ["a i x g result run => run (n => a (i n)) x g",
+                 "a i x g result run => run (n => a (i 1)) (g x) (z => z)"]:
+        required = package + (f"\naccepted : (0 f : ({ty})) -> type\n"
+                              f"keeper : accepted ({body})\n%check keeper : accepted suspend")
+        for mode in [(), ("--bit-depth", "8")]:
+            cert.write_text("\n".join(run(required, flags=("--proof", *mode))) + "\n")
+            assert run(required, flags=("--verify-proof", cert)) == ["verified 1 LF obligation"]
 digits = (examples/"fold-algebra.no").read_text()
 assert run(digits)[-1] == "ok %norm = 42"
 assert run(digits.replace("observed :", "loop : algebra -> algebra\nobserved :"))[-1] == "ok %norm = 42"

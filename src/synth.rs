@@ -207,6 +207,14 @@ impl Target {
         term: Id,
         seen: Option<&mut SpineSet>,
     ) -> Result<Option<Residual>, String> {
+        self.observed(s, term, seen.map(crate::lf::Observation::Distinct))
+    }
+    fn observed(
+        self,
+        s: &mut Search<'_>,
+        term: Id,
+        seen: Option<crate::lf::Observation<'_>>,
+    ) -> Result<Option<Residual>, String> {
         let Target(ty) = self;
         let Some((_, rest)) = s.k.probe_once(
             term,
@@ -274,6 +282,8 @@ struct Boundary {
 #[derive(Clone, Default)]
 struct Limits {
     naturals: Option<Rc<[Id]>>,
+    prior_literals: usize,
+    site: Option<Id>,
     // Raw type choices carrying omitted parameters, and their checked
     // versions for substitution into the remaining premise domains.
     indices: std::collections::HashMap<Id, Id>,
@@ -332,7 +342,7 @@ impl<'a> Search<'a> {
 pub(crate) fn path(
     k: &mut Kernel,
     source: Candidates<'_>,
-    ty: Id,
+    (ty, site): (Id, Id),
     depth: Depth,
     d: &mut Decoder,
     p: &mut Pool,
@@ -345,7 +355,7 @@ pub(crate) fn path(
             trial(
                 k,
                 source,
-                ty,
+                (ty, Some(site)),
                 depth,
                 d,
                 p,
@@ -356,7 +366,7 @@ pub(crate) fn path(
     trial(
         k,
         source,
-        ty,
+        (ty, Some(site)),
         depth,
         d,
         p,
@@ -377,7 +387,7 @@ pub(crate) fn callback(
     trial(
         k,
         source,
-        ty,
+        (ty, None),
         Depth::default(),
         d,
         p,
@@ -388,7 +398,7 @@ pub(crate) fn callback(
 fn trial(
     k: &mut Kernel,
     source: Candidates<'_>,
-    ty: Id,
+    (ty, site): (Id, Option<Id>),
     depth: Depth,
     d: &mut Decoder,
     p: &mut Pool,
@@ -405,6 +415,7 @@ fn trial(
     let mut s = Search {
         limits: Limits {
             resolution,
+            site,
             preferred,
             watch: field.is_some() || census || depth != Depth::default(),
             deeper: depth.0 > DEFAULT_DEPTH,
@@ -572,7 +583,7 @@ impl Search<'_> {
                 return Ok(true);
             }
             if self
-                .plans(goal, &atoms, 1, false)?
+                .plans(goal, &atoms, 1, false, false)?
                 .iter()
                 .any(|choice| match choice {
                     Candidate::Rule(plan) => plan.depth.is_some(),
@@ -814,37 +825,46 @@ impl Search<'_> {
         let mut values = Vec::new();
         let mut found = Vec::new();
         let mut pending = Vec::new();
-        'fact: for &object in self.source.objects {
-            self.k.tick()?;
-            let ty = self.k.constant_type(object);
-            if !matches!(self.k.node(ty), App(..)) || !self.source.visible_name(self.k, object) {
-                continue;
-            }
-            // Inspect only application syntax. No telescope, binder,
-            // definition body, private name or computed reduct is a source.
+        // An unsupported operand invalidates a whole prior fact. At
+        // this site only follow written applications and products.
+        let mut collect = |k: &mut Kernel, ty, site, values: &mut Vec<Id>| -> Result<(), String> {
             found.clear();
             pending.clear();
             let mut seen = HashSet::new();
             pending.push(ty);
             while let Some(id) = pending.pop() {
-                self.k.tick()?;
+                k.tick()?;
                 if !seen.insert(id) {
                     continue;
                 }
-                match self.k.node(id) {
+                match k.node(id) {
                     App(f, x) => pending.extend([x, f]),
-                    Num(n) => found.push((n, id)),
-                    Const if self.source.visible_name(self.k, id) => (),
+                    Pi(_, dom, body, _) if site => pending.extend([body, dom]),
+                    Num(n) if !site || k.pool().fits_bits(n, 256) => found.push((n, id)),
+                    _ if site => (),
+                    Const if self.source.visible_name(k, id) => (),
                     Integer(_) => (),
-                    _ => continue 'fact,
+                    _ => return Ok(()),
                 }
             }
             for (n, id) in found.drain(..) {
-                self.k.tick()?;
+                k.tick()?;
                 if unique.insert(n) {
                     values.push(id);
                 }
             }
+            Ok(())
+        };
+        for &object in self.source.objects {
+            self.k.tick()?;
+            let ty = self.k.constant_type(object);
+            if matches!(self.k.node(ty), App(..)) && self.source.visible_name(self.k, object) {
+                collect(self.k, ty, false, &mut values)?;
+            }
+        }
+        self.limits.prior_literals = values.len();
+        if let Some(site) = self.limits.site {
+            collect(self.k, site, true, &mut values)?;
         }
         let ready: Rc<[Id]> = values.into();
         self.limits.naturals = Some(ready.clone());
@@ -1332,7 +1352,7 @@ impl Search<'_> {
                 {
                     continue;
                 }
-                for &n in self.naturals()?.iter() {
+                for &n in self.naturals()?.iter().take(self.limits.prior_literals) {
                     cut(self, x, n)?;
                     cut(self, n, x)?;
                 }
@@ -1740,6 +1760,7 @@ impl Search<'_> {
         atoms: &[Id],
         depth: usize,
         root: bool,
+        operand: bool,
     ) -> Result<Vec<Choice>, String> {
         let Target(goal) = target;
         let mut choices = Vec::new();
@@ -1755,7 +1776,13 @@ impl Search<'_> {
             }
         }
         if matches!(goal, NAT | INT) && !self.grades[self.request.limit..].contains(&Qty::One) {
-            for &n in self.naturals()?.iter() {
+            let nums = self.naturals()?;
+            let count = if operand {
+                nums.len()
+            } else {
+                self.limits.prior_literals
+            };
+            for &n in &nums[..count] {
                 if target.probe_once(self, n, Some(&mut seen))?.is_some() {
                     choices.push(Choice::Rule(Plan::new(n, Vec::new(), Vec::new(), None)));
                 }
@@ -2137,7 +2164,7 @@ impl Search<'_> {
                         },
                         (&self.grades, live),
                         Some(self.source.scope),
-                        Some(&mut seen),
+                        Some(crate::lf::Observation::Distinct(&mut seen)),
                     )?
                     else {
                         continue;
