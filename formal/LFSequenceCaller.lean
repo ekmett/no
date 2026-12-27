@@ -89,7 +89,10 @@ private theorem decisionDomain_ok {args a x} (ok : decisionDomain args a = some 
 
 #print axioms decisionDomain_ok
 
-private def spellSpine (rows : Array Global) (decls : Array LFRelative.Entry) :
+-- A binder contributes its domain and visibility tree together.
+-- The newest binder has index zero, including under nested callbacks.
+private def spellSpine (rows : Array Global) (decls : Array LFRelative.Entry)
+    (ctx : List (Shape × Raw)) (outer : Bool) :
     Nat → Nat → Option (Shape × Raw) → Raw → Option (Part × Raw × List (Raw × Raw))
   | 0,_,_,_ | _,0,_,_ => none
   | _+1,n+1,some (.rigid,.nat),.num value => do
@@ -97,13 +100,25 @@ private def spellSpine (rows : Array Global) (decls : Array LFRelative.Entry) :
   | _+1,n+1,some (.rigid,a),.decide => do
     guard (decisionSite decls a)
     return (⟨.name "decide",.rigid,n⟩,a,[])
-  | d+1,n+1,some (form,a),.lam body => do
-    return (← spell rows (d+1) (n+1) [] (some form) (.lam body),a,[])
+  | d+1,n+1,some (form,ty),.lam body => do
+    if outer then
+      let .pi _ a b := ty | failure
+      let .pi _ dom cod := form | failure
+      let (p,_) ← spellSpine rows decls ((dom,a)::ctx) true d n (some (cod,b)) body
+      return (⟨.lam (binder ctx.length) p.expr,form,p.left⟩,ty,[])
+    -- Callback arguments keep the ordinary grammar. Lexical depths
+    -- include the outer binders even when a callback is closed.
+    let p ← spell rows (d+1) (n+1) (ctx.map Prod.fst) (some form) (.lam body)
+    return (p,ty,[])
+  | _+1,n+1,want,.var i => do
+    let (form,a) ← ctx[i]?
+    let name := binder (ctx.length-1-i)
+    return (← finish (want.map Prod.fst) (.name name) form n,a,[])
   | d+1,n+1,want,.app f x => do
-    let (a,.pi _ domain body,args) ← spellSpine rows decls d n none f | failure
+    let (a,.pi _ domain body,args) ← spellSpine rows decls ctx false d n none f | failure
     let .pi hidden dom cod := a.form | failure
     let expected ← if x == .decide then decisionDomain args domain else some domain
-    let (b,_) ← spellSpine rows decls d a.left (some (dom,expected)) x
+    let (b,_) ← spellSpine rows decls ctx false d a.left (some (dom,expected)) x
     return (← finish (want.map Prod.fst) (.app hidden a.expr b.expr) cod b.left,body,(domain,x)::args)
   | _+1,n+1,want,.atom (i+3) => do
     let (name,form) ← reference rows [] (.atom (i+3))
@@ -115,7 +130,7 @@ private def spellSpine (rows : Array Global) (decls : Array LFRelative.Entry) :
 private def spellGoal (rows : Array Global) (ds : Array LFRelative.Entry)
     (fuel : Nat) (goal : Raw) : Option Part := do
   unless LFRelative.comparison goal do
-    return (← spellSpine rows ds 256 fuel none goal).1
+    return (← spellSpine rows ds [] false 256 fuel none goal).1
   -- Pay for the head and its two applications before spelling the fields.
   guard (3 ≤ fuel && LFRelative.Syntax.closedComparisons ds ds.size goal)
   let .app (.app op x) y := goal | failure
@@ -123,17 +138,24 @@ private def spellGoal (rows : Array Global) (ds : Array LFRelative.Entry)
     | .lt => some "lt"
     | .ne => some "ne"
     | _ => none
-  let (a,_) ← spellSpine rows ds 254 (fuel-3) (some (.rigid,.nat)) x
-  let (b,_) ← spellSpine rows ds 255 a.left (some (.rigid,.nat)) y
+  let (a,_) ← spellSpine rows ds [] false 254 (fuel-3) (some (.rigid,.nat)) x
+  let (b,_) ← spellSpine rows ds [] false 255 a.left (some (.rigid,.nat)) y
   return ⟨.app false (.app false (.name name) a.expr) b.expr,.rigid,b.left⟩
 
--- Preserve the ordinary proof grammar, including lambda readback.
--- Only a declared application can add literal or decision operands.
+-- A numeral or decision can occur inside an application beneath
+-- one or more lambdas. Never erase a binder to recover a prefix.
+def applicationBody (t : Raw) : Bool := go 256 t where
+  go : Nat → Raw → Bool
+    | d+1,.lam b => go d b
+    | _+1,.app .. => true
+    | _,_ => false
+
+-- Preserve the ordinary proof grammar before the checked spine pass.
 private def spellProof (s : Source) (rows : Array Global) (term : Raw) : Option Part := do
   let goal ← goalShape s
   if let some p := spell rows 256 32768 [] (some goal) term then return p
-  guard (term matches .app .. | .decide)
-  return (← spellSpine rows s.decls.toArray 256 32768 (some (goal,s.goal)) term).1
+  guard (applicationBody term || term == .decide)
+  return (← spellSpine rows s.decls.toArray [] true 256 32768 (some (goal,s.goal)) term).1
 
 -- Read syntax only. The enclosing call reprints the result using
 -- the actual declared domains and compares every token, including
@@ -159,14 +181,16 @@ private def recover (names : LFRelative.Syntax.Globals) :
 -- Use the same application grammar for names, numerals, decisions and
 -- callbacks. The caller checks visibility by reprinting the recovered
 -- term at the actual domains, including the braces on hidden arguments.
-private def parseSpine (rows : Array Global) (ts : List String) : Option (Raw × Raw) := do
+private def parseSpine (rows : Array Global) (ts : List String) :
+    Option {t : Raw // applicationBody t} := do
   let mut names : LFRelative.Syntax.Globals := ∅
   for g in rows do
     if let .atom (i+3) := g.head then
       names := names.insert g.name (i,[])
   let body := if ts.head? == some "(" then ts.tail.dropLast else ts
-  let .app f x ← recover names 256 [] (← Surface.sequenceTree body) | failure
-  return (f,x)
+  let t ← recover names 256 [] (← Surface.sequenceTree body)
+  if h : applicationBody t then return ⟨t,h⟩
+  failure
 
 private def readPart (s : Source) (want : Option Shape) (ts : List String) : Option Raw := do
   let special := ts.contains "decide"
@@ -177,11 +201,10 @@ private def readPart (s : Source) (want : Option Shape) (ts : List String) : Opt
     return ← readOperand s want ts
   guard (want.isSome || !special)
   let rows ← globals s
-  let (f,x) ← parseSpine rows ts
-  let term := Raw.app f x
+  let ⟨term,_⟩ ← parseSpine rows ts
   let part ← match want with
     | none => spellGoal rows s.decls.toArray 32768 term
-    | some form => (spellSpine rows s.decls.toArray 256 32768 (some (form,s.goal)) term).map Prod.fst
+    | some form => (spellSpine rows s.decls.toArray [] true 256 32768 (some (form,s.goal)) term).map Prod.fst
   guard (operand part.expr = ts)
   return term
 
@@ -239,7 +262,8 @@ private def readLiteral (s : Source) (line : String) : Option Nat := do
   guard (literalLine s n = some line)
   return n
 
-private def readApplication (s : Source) (line : String) : Option (Raw × Raw) := do
+private def readApplication (s : Source) (line : String) :
+    Option {t : Raw // applicationBody t} := do
   guard (line.utf8ByteSize ≤ 262144)
   let _ :: "=" :: body := LFSyntax.tokens line | failure
   guard (body.any fun t => t.front.isDigit || t == "decide")
@@ -251,14 +275,14 @@ def readBinding (s : Source) (line : String) : Option Raw :=
   | some n => some (.num n)
   | none =>
     match readApplication s line with
-    | some (f,x) => if renderBinding s (.app f x) = some line then some (.app f x) else none
+    | some t => if renderBinding s t.val = some line then some t.val else none
     | none => readProof s line
 
 theorem readBinding_cases {s : Source} {line : String} {t : Raw}
     (ok : readBinding s line = some t) :
     (t = .decide ∧ renderBinding s t = some line) ∨
     LFRelative.Readback.readProof s line = some t ∨
-    (∃ f x, t = .app f x ∧ renderBinding s t = some line) ∨
+    (applicationBody t ∧ renderBinding s t = some line) ∨
     ∃ n, t = .num n ∧ s.goal = .nat ∧ s.binders = [] ∧ n < 2^256 ∧
       (toString n).length ≤ 78 ∧ line = s.name ++ " = " ++ toString n ++ "\n" := by
   unfold readBinding at ok
@@ -273,10 +297,9 @@ theorem readBinding_cases {s : Source} {line : String} {t : Raw}
     cases app : readApplication s line with
     | none => rw [app] at ok; exact .inl ok
     | some pair =>
-      obtain ⟨f,x⟩ := pair
       simp [app] at ok
       obtain ⟨rendered,rfl⟩ := ok
-      exact .inr (.inl ⟨_,_,rfl,rendered⟩)
+      exact .inr (.inl ⟨pair.property,rendered⟩)
   | some n =>
     rw [hit] at ok
     cases ok

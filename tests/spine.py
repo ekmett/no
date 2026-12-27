@@ -1436,7 +1436,7 @@ with tempfile.TemporaryDirectory() as tmp:
     # The result leaves the erased index open. Both literals in the
     # type yield partial applications, each with its own exact graph.
     plan_for(families + "k : (0 n : nat) -> p 3 -o q 0\n%synth use : p 3 -o q 0")
-    choices = [encode(body) for body in ("k 0", "k 3")]
+    choices = [encode(body) for body in ("k 0", "k 3", "x => k 0 x", "x => k 3 x")]
     # Rust offers both exact applications, alongside expanded terms.
     # Compare graphs directly so neither solver's traversal order matters.
     rows = run(no, "--bit-depth", "4", source).splitlines()
@@ -1449,9 +1449,49 @@ with tempfile.TemporaryDirectory() as tmp:
     for graph, row in choices:
         readback(row, relative=True, expected_graph=graph)
     readback(relative=True)
-    # Neither a fresh numeral nor an expanded function fits this row.
-    for body in ("k 1", "x => k 3 x"):
+    # Adding lambdas cannot introduce a fresh numeral.
+    for body in ("k 1", "x => k 1 x"):
         outside_plan(body, *(row for _, row in choices))
+
+    # Each initial segment of the residual telescope has its own
+    # caller. Preserve erased, linear and unrestricted fields in order.
+    plan_for(families + "k : (0 n : nat) -> (0 unused : p 3) -> p 3 -o p 3 -> q 0\n"
+             "%synth use : (0 unused : p 3) -> p 3 -o p 3 -> q 0")
+    choices = [encode(body) for body in (
+        "k 0", "x => k 0 x", "x y => k 0 x y", "x y z => k 0 x y z")]
+    check_openings(choices)
+    for graph, row in choices:
+        readback(row, relative=True, expected_graph=graph)
+
+    # The original partial application depends on an earlier selection.
+    # Its expanded form must require exactly the same conversion.
+    plan_for("a : type\nx : a\ny : a\np : a -> type\npy : p y\nu : type\nv : type\n"
+             "k : {0 s : a}. p s -> u -o v\n%synth sel : a\n%synth use : u -o v\n")
+    choices = []
+    for body in ("k {sel} py", "x => k {sel} py x"):
+        graph, row = selected_graph("sel = y\nuse = " + body + "\n")
+        readback(row, relative=True, expected_graph=graph)
+        choices.append((graph, row))
+        term.write_text("sel = x\nuse = " + body + "\n")
+        run(check, "--compile-proof", term, source, reject=True)
+    check_openings(choices)
+
+    # The callback keeps its own binder inside the new introduction.
+    # The actual applied comparison still bounds the hidden index.
+    plan_for("u : type\nv : type\nx : u\n"
+             "k : {0 n : nat}, {0 f : u -o u}. lt n 3 -> u -o v\n%synth use : u -o v\n")
+    choices = [encode(f"a => k {{2}} {{b => {body}}} decide a") for body in ("b", "x")]
+    check_openings(choices)
+    for graph, row in choices:
+        readback(row, relative=True, expected_graph=graph)
+
+    # Widening every short application would exceed the layout.
+    # Keep both ends of the existing row along with each numeric choice.
+    plan_for(families + "".join(f"k{i} : (0 n : nat) -> p 3 -o q 0\n"
+                                for i in range(800)) + "%synth use : p 3 -o q 0")
+    for body in ("k0 0", "k0 3", "k799 0", "k799 3"):
+        graph, row = encode(body)
+        readback(row, relative=True, expected_graph=graph)
 
     # A choice can fill the entire proof, with no linear inputs. Both
     # openings link to the plan. Only the first opens its commitment.
@@ -2900,10 +2940,11 @@ with tempfile.TemporaryDirectory() as tmp:
     # order. Reordering the premises needs a different proof term.
     plan_for(families + "g : (1 n m : nat) -> p n -o p m -o q 0\n"
              "%synth use : p 3 -o p 4 -o q 0")
-    graph, row = encode("g 3 4")
-    readback(row, relative=True, expected_graph=graph)
-    outside_plan("x y => g 3 4 x y", row)
-    outside_plan("x y => g 4 3 y x", row)
+    choices = [encode(body) for body in ("g 3 4", "x => g 3 4 x", "x y => g 3 4 x y")]
+    check_openings(choices)
+    for graph, row in choices:
+        readback(row, relative=True, expected_graph=graph)
+    outside_plan("x y => g 4 3 y x", *(row for _, row in choices))
 
     # Neither the rigid premise nor the result fixes a literal alone.
     # Together they force i=4 and j=3, in the original binder order.
@@ -3271,10 +3312,11 @@ with tempfile.TemporaryDirectory() as tmp:
     plan_for(schema + "%synth use : p 3 -o p 3 -o q 0")
     assert boundary("x y => f 3 3 x y") != boundary("x y => f 3 3 y x")
     plan_for(schema + "%synth use : p 1 -o p 2 -o q 0")
-    graph, row = encode("f 1 2")
-    readback(row, relative=True, expected_graph=graph)
-    outside_plan("x y => f 1 2 x y", row)
-    outside_plan("x y => f 2 1 y x", row)
+    choices = [encode(body) for body in ("f 1 2", "x => f 1 2 x", "x y => f 1 2 x y")]
+    check_openings(choices)
+    for graph, row in choices:
+        readback(row, relative=True, expected_graph=graph)
+    outside_plan("x y => f 2 1 y x", *(row for _, row in choices))
 
     # Erased parameters can precede a live index. A nested natural
     # binder can supply its own live argument in an extended scope.

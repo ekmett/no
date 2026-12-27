@@ -2,6 +2,7 @@ import LFSequenceRows
 import LFSequenceNumeralSound
 import LFSequenceAliasSound
 import LFSequenceSpineSound
+import LFSequenceEtaSound
 import ChoiceResolvedSound
 import ChoiceResolvedPairSound
 import ChoiceImmediateSound
@@ -199,6 +200,15 @@ theorem inferred_typed {spineFuel : Option Nat} {ls : Requests} {gs : List Condi
   · obtain ⟨⟨s,n⟩,typed,rest⟩ := Option.bind_eq_some_iff.mp hit
     cases rest
     exact inferSpine_typed past sz typed satisfied nums checks
+  · obtain ⟨⟨n,fn⟩,peeled,rest⟩ := Option.bind_eq_some_iff.mp hit
+    obtain ⟨⟨s,left⟩,prefixHit,tail⟩ := Option.bind_eq_some_iff.mp rest
+    simp only [guard,Bool.and_eq_true,decide_eq_true_eq] at tail
+    split at tail <;> try contradiction
+    rename_i shape
+    cases tail
+    obtain ⟨u,proof,used⟩ := inferSpine_typed past sz prefixHit satisfied nums checks
+    rw [(Eta.peel_ok peeled).1]
+    exact Eta.typed rfl shape.1.1 shape.1.2 shape.2 proof used
   · obtain ⟨⟨_,_⟩,legacy,eq⟩ := Option.map_eq_some_iff.mp hit
     cases eq
     exact result_typed past sz legacy satisfied

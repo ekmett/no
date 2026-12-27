@@ -1459,6 +1459,18 @@ Partial applications also check the visibility of the remaining
 product. The [replay proof](LFSequenceSpineSound.lean) retains the
 lexical argument and uses the grade of the original binder.
 
+After placing the earlier rows, the planner can append
+[lambda expansions](LFSequenceEta.lean) of a binding's partial
+application. For a nondependent residual product with two fields,
+`f y`, `x => f y x` and `x z => f y x z` remain distinct choices.
+`Eta.expand_size` gives the node count and depth before construction.
+`Eta.peel_expand` recovers the exact prefix and expansion length
+for registration. The [typing proof](LFSequenceEtaSound.lean)
+preserves the prefix under added binders and consumes each fresh
+variable at the declared grade. The expanded term retains all
+requirements on earlier assignments. Projection checks that entire
+term, and an unaffordable extension leaves the old layout intact.
+
 For [function arguments](../proof/lean/README.md#passing-a-function),
 the planner opens the instantiated domain's telescope. It reuses the
 [ordinary catalog](LFRelativeCatalog.lean) over those local binders

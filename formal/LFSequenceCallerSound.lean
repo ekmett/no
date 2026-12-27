@@ -7,6 +7,19 @@ namespace No.LFSequencePlan
 set_option autoImplicit false
 open LFRelative.Sequence (Query Realizes)
 
+-- The same caller text recovers the same checked goals and terms.
+-- In particular a partial call and its expansion cannot share a line.
+theorem Target.display_injective {source path out : String} {xs ys : List Nat}
+    (p : Target source path) (left : p.display xs = some out) (right : p.display ys = some out) :
+    xs = ys := by
+  obtain ⟨a,_,_,first,read⟩ := p.displayed left
+  obtain ⟨b,_,_,second,again⟩ := p.displayed right
+  cases Option.some.inj (read.symm.trans again)
+  apply p.unique a b
+  simp [Target.decode,Target.actuals,first,second]
+
+#print axioms Target.display_injective
+
 theorem Target.displayed_answers {source path out : String} {ws : List Nat}
     (t : Target source path) (shown : t.display ws = some out) :
     ∃ gs ts, t.decodePair ws = some (gs,ts) ∧ interpretPair t.s out = some (gs,ts) ∧
@@ -116,7 +129,7 @@ theorem Target.displayed_natural {source path out : String} {ws : List Nat}
   obtain ⟨line,_,d,here,term,decl,goal,bound⟩ := binding_at read bind
   cases Option.some.inj (term.symm.trans selected)
   rcases readBinding_cases bound with
-    ⟨impossible,_⟩ | old | ⟨_,_,impossible,_⟩ | ⟨m,same,kind,_,size,len,spelling⟩
+    ⟨impossible,_⟩ | old | ⟨impossible,_⟩ | ⟨m,same,kind,_,size,len,spelling⟩
   · contradiction
   · exact False.elim (named_not_literal old)
   · contradiction
@@ -282,6 +295,39 @@ end
   let some (goal,t) := readCheck s q good | return false
   return renderCheck s q goal t == some good &&
     ["{2} 3","{2} 2","3 2","{3} {2}"].all fun args => (readCheck s q (line args)).isNone
+
+-- The same hidden index supports a partial call and an expansion.
+-- A nested callback starts after the two enclosing binder slots.
+#guard Id.run do
+  let some s := LFRelative.Sequence.parseAny
+    "u : type\ntoken : type\nstep : {0 i : nat}. lt 1 i -> (u -o u) -> u -o u -o token\n\
+     %synth run : u -o u -o token" | return false
+  let [slot] := s.targets | return false
+  let some scope := site s slot | return false
+  let short := "run = step {3} decide (X0 => X0)\n"
+  let long := "run = X0 X1 => step {3} decide (X2 => X2) X0 X1\n"
+  let some partialCall := readBinding scope short | return false
+  let some expanded := readBinding scope long | return false
+  let .app (.app (.app (.atom 5) (.num 3)) .decide) (.lam (.var 0)) := partialCall | return false
+  return expanded == .lam (.lam (.app (.app partialCall (.var 1)) (.var 0))) &&
+    renderBinding scope partialCall == some short && renderBinding scope expanded == some long &&
+    ["step 3 decide (X2 => X2)", "step {1} decide (X2 => X2)",
+     "step {03} decide (X2 => X2)", "step {3} decide (X0 => X0)"].all fun head =>
+      (readBinding scope ("run = X0 X1 => " ++ head ++ " X0 X1\n")).isNone
+
+-- The application retains the visibility of a remaining binder.
+#guard Id.run do
+  let some s := LFRelative.Sequence.parseAny
+    "a : type\np : nat -> type\nhead : (0 n : nat) -> {0 f : a} -> p 3\n\
+     %synth use : {0 f : a} -> p 3" | return false
+  let [slot] := s.targets | return false
+  let some scope := site s slot | return false
+  let line := "use = X0 => head 3 {X0}\n"
+  let some body := readBinding scope line | return false
+  return body == .lam (.app (.app (.atom 5) (.num 3)) (.var 0)) &&
+    renderBinding scope body == some line &&
+    ["X0 => head 3 X0","X1 => head 3 {X1}","X0 => head 3 {X1}"].all fun wrong =>
+      (readBinding scope ("use = " ++ wrong ++ "\n")).isNone
 
 -- A hole cannot make a numeral inhabit an unrelated opaque type.
 #guard ((target "a : type\np : a -> type\nyes : p 1\n%query p _" "domain.no").bind

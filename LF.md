@@ -3185,7 +3185,11 @@ the type required for a later one. In the [dependent rule example](proof/lean/RE
 `send {x} px` uses `x` for a hidden index and `px` for the resulting
 premise `p x`.
 A binding can stop at `send {x}` if the remaining function type matches
-its goal. A binding can also use a function of the form `x => f x`.
+its goal. When the remaining fields are nondependent, the sequence
+planner can also offer `y => send {x} y`. With more fields it can
+introduce any initial segment of them, keeping their grades and order.
+Each form has its own record and proof graph. If the extra forms
+exceed the work or layout limits, the original choices remain.
 
 A function argument can itself bind local names. For example, given
 `adapt : a -o b` and `lift : (a -o b) -> t`, the calls `lift adapt` and

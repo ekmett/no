@@ -113,8 +113,8 @@ private theorem residual_closed {comparisons : Bool}
       simp [Eliminators.refs,ih read]
   | _ => contradiction
 
-theorem object_closed (ok : object rows stop ty) : Scoped 0 ty := by
-  unfold object at ok
+theorem object_closed {comparisons : Bool}
+    (ok : objectWith rows stop comparisons ty) : Scoped 0 ty := by
   suffices ∀ d i, Eliminators.Ref.bound i ∉ Eliminators.refs d ty from
     fun i mem => False.elim (this 0 i mem)
   induction ty using objectWith.induct with

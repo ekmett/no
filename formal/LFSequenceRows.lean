@@ -5,6 +5,7 @@ import LFRelativeConversion
 import LFSequenceTable
 import LFSequenceAlias
 import LFSequenceSpine
+import LFSequenceEta
 import LFSequenceNumeral
 import LFSequenceBounds
 import ChoiceResolvedLower
@@ -107,6 +108,12 @@ def inferred (rows : Array Entry) (start stop : Nat) (t : Raw) (spineFuel : Opti
   | .app ..,some fuel => do
     let (s,_) ← inferSpine rows start stop t fuel
     return (s.ty,s.needs,s.literals,s.guards)
+  | .lam _,some fuel => do
+    let (n,u) ← Eta.peel t
+    let (s,_) ← inferSpine rows start stop u fuel
+    guard (Eta.supported u && Schema.objectWith rows stop true s.ty &&
+      decide (n ≤ (Eliminators.telescope s.ty).1.length))
+    return (s.ty,s.needs,s.literals,s.guards)
   | _,_ => (result rows start stop t).map fun (ty,xs) => (ty,xs,[],[])
 
 -- Preserve ordinary matches first. A metered application can require
@@ -122,6 +129,7 @@ def matchResult (start stop : Nat) (nested mixed : Bool) (goal ty : Raw) :
 namespace Numerals
 def everyLiteral (accept : Nat → Bool) : Raw → Bool
   | .num n => accept n
+  | .lam b => everyLiteral accept b
   | .app f x | .pi _ f x => everyLiteral accept f && everyLiteral accept x
   | _ => true
 
@@ -1300,7 +1308,7 @@ def Verified (s : Schedule) (start : Nat) (rows : List Row) : Bool :=
     row.all fun c =>
       let whole := wholeLiteral c.term
       (!whole || decide (i < s.targets.length)) &&
-        everyLiteral (available seen stop (if whole then [] else goal) (guarded ds stop c.term)) c.term
+        everyLiteral (available seen stop (if whole then [] else goal) (guarded ds stop (Eta.core c.term))) c.term
 
 private def checked (g : Site) (ds : Array Entry) (start count : Nat)
     (c : Candidate) (test : Nat → Bool) : Bool :=
@@ -1347,7 +1355,7 @@ def fused (s : Schedule) (start : Nat) (rows : List Row) : Bool :=
         row.all fun c =>
           let whole := wholeLiteral c.term
           localCheck ds start count g c && (!whole || decide (i < count)) &&
-            checked {g with ty := c.actual} ds start count c (accepts seen stop goal whole (guarded ds stop c.term))
+            checked {g with ty := c.actual} ds start count c (accepts seen stop goal whole (guarded ds stop (Eta.core c.term)))
 
 private theorem no_literals {t : Raw} (plain : everyLiteral (fun _ => false) t)
     (test : Nat → Bool) : everyLiteral test t := by
@@ -1609,6 +1617,48 @@ private def moreCalls (frame : Nat) (ds : Array Entry) (start count : Nat)
     else pure current
   return (extendRows frame ds start count idx todo initial next false).getD next
 
+-- Widen only the binding rows of an already placed table. The short
+-- application keeps its position and all conversion and guard requests.
+-- Replay the very same spine at each distinct expansion depth.
+private def expansions (ds : Array Entry) (start count : Nat)
+    (sites : List Site) (old : List Row) : Applications.Work (Option (List Row)) := do
+  let used := old.foldl (fun n row => n + row.length) 0
+  Applications.pay (sites.length + old.length + used)
+  let mut room := 4095 - used
+  let mut rev := []
+  for g in sites, row in old do
+    let mut extra := []
+    if g.binding && !terminal g.ty then
+      Applications.pay (weight g.ty)
+      let fields := (Eliminators.telescope g.ty).1.length
+      for c in row do
+        let .app .. := c.term | continue
+        let some grant := c.spineFuel | continue
+        let fuel ← get
+        let some left := LFRelative.Meter.reserve c.term fuel | failure
+        set left.val
+        let dim := EventText.CoreReduct.dimensions c.term
+        let size := dim.1
+        Applications.pay size
+        let provenance := if Numerals.everyLiteral (fun _ => false) c.term then 0
+          else size*(size + 8*size*size)
+        for i in [:fields] do
+          guard (room > 0)
+          let n := i+1
+          let (nodes,height) := Eta.size dim n
+          if nodes > 32768 || height > 256 then break
+          -- Prepay construction, checking and final registration.
+          -- Check depth as well as total size before adding the row.
+          Applications.pay (provenance + 2*(grant + 2*price g.ty + nodes*(nodes+8)))
+          let term := Eta.expand n c.term
+          let offer := {c with term}
+          if g.candidate ds start count term c.spineFuel == some offer then
+            extra := offer::extra
+            room := room-1
+    rev := extra.reverse::rev
+  if room = 4095-used then return none
+  return some (Applications.append old rev.reverse)
+
 private inductive Stage where
   | names
   | patterns
@@ -1705,7 +1755,12 @@ private def augment (frame : Nat) (ds : Array Entry) (start count : Nat)
       let some (more,rest) := work.run selected.fuel | return ← selected.table
       let some (next,_) := install frame start selected more rest | return ← selected.table
       selected := next
-  selected.table
+  let some previous := selected.table | failure
+  if count = 0 then return previous
+  let some (some rows,left) := (expansions ds start count sites selected.rows).run selected.fuel
+    | return previous
+  let some (some result,_) := positioned frame start rows left | return previous
+  return result
 
 structure Problem (s : Schedule) where
   start : Nat

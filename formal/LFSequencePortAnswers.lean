@@ -221,16 +221,15 @@ private theorem certified {rows : Array Entry} {start count : Nat} {ty : Raw}
   simp only [Candidate.confirm,changed,Bool.and_eq_true,Option.isSome_iff_exists,
     Option.any_eq_true,Prod.exists,decide_eq_true_eq] at confirmed
   obtain ⟨⟨_,grant,credit⟩,a,left,checked,eq,app⟩ := confirmed
-  rw [credit] at derived
-  unfold inferred at derived
-  split at derived
-  · obtain ⟨⟨b,n⟩,again,result⟩ := Option.bind_eq_some_iff.mp derived
-    have anchor := validTemplate_zero checked
-    rw [eq] at anchor
-    have same := validTemplate_unique checked anchor again
-    cases result
-    exact ⟨a,left,checked,by rw [same],by rw [same],by rw [same],by rw [same]⟩
-  · split at app <;> grind
+  split at app <;> try contradiction
+  rename_i f x applied
+  rw [credit,applied,inferred] at derived
+  obtain ⟨⟨b,n⟩,again,result⟩ := Option.bind_eq_some_iff.mp derived
+  have anchor := validTemplate_zero checked
+  rw [eq,applied] at anchor
+  have same := validTemplate_unique checked anchor again
+  cases result
+  exact ⟨a,left,checked,by rw [same],by rw [same],by rw [same],by rw [same]⟩
 
 private theorem query_term (p : Problem s)
     (valid : p.tier.Valid (Label.base p.start) (factors p.rows) js)
